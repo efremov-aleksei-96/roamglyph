@@ -1,6 +1,6 @@
 # Roamglyph Privacy Policy
 
-Last updated: 2026-10-10
+Last updated: 2026-12-01
 
 Roamglyph is designed as a local-first exploration tracker.
 
@@ -38,6 +38,7 @@ feature if you want a portable backup.
 
 The default online basemap is provided by OpenFreeMap and rendered with MapLibre.
 Loading the map therefore sends normal HTTPS requests to OpenFreeMap infrastructure.
+These requests can reveal the public IP address and the map area being viewed.
 Those requests are governed by OpenFreeMap's privacy policy:
 
 https://openfreemap.org/privacy/
@@ -51,6 +52,15 @@ is copied into Roamglyph's app-private storage through Android's document picker
 When that local map is active, Roamglyph's bundled geometry style does not need map
 tiles, glyphs, sprites, or POI data from the network. Removing the local map deletes
 that private copy but does not delete exploration history or backups.
+
+## Update network requests
+
+From dev.26, development builds check public GitHub prereleases automatically
+when the app resumes, or on demand. Automatic checks are normally limited to
+once per 24 hours after a successful check; failed checks may be retried sooner.
+Checking for or downloading an update contacts GitHub and can expose ordinary
+connection metadata such as an IP address. Offline map rendering does not imply
+that update checks are disabled.
 
 ## Discoveries
 
@@ -73,6 +83,9 @@ file. Version-2 complete backups remain importable.
 
 Legacy version-1 cell-only JSON exports remain importable.
 
+Exported files contain sensitive location history. The selected document
+provider may store or synchronize them outside the device.
+
 Roamglyph does not receive a copy of exported or imported files. See
 `docs/BACKUP_FORMAT.md` in the source repository for the portable format.
 
@@ -89,7 +102,7 @@ restore.
   exploration session running with the screen off.
 - **Notifications**: used for the persistent foreground-service notification on
   Android versions where notification permission applies.
-- **Internet**: used to load the default online basemap.
+- **Internet**: used for the online basemap and update checks and downloads.
 
 Roamglyph does not request contacts, phone, SMS, camera, microphone, or storage-wide
 permissions.

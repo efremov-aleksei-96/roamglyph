@@ -8,7 +8,9 @@ Roamglyph-operated server.
 
 ## Status
 
-Current test line: **0.5.0-dev.32** (the future **0.5.0** release is not yet published).
+Development is currently paused. This README describes `main` at **0.5.0-dev.32**,
+not necessarily the latest published development APK. The target stable release
+is **0.5.0**.
 
 Inside the application, open **⋮ → Check for updates**. In dev.26 and newer
 the app checks first-party public GitHub development prereleases automatically
@@ -160,8 +162,8 @@ From dev.25, GitHub Actions publishes development APKs only if they are
 signed with a **persistent, dedicated test certificate**. This makes normal
 in-place updates possible without repeatedly uninstalling the application.
 The one-time setup is documented in [docs/DEV_SIGNING.md](docs/DEV_SIGNING.md).
-Testing APKs from PR branches or manually assembled unsigned/temporary debug
-builds must not be substituted for the officially signed main artifacts.
+Raw PR CI artifacts and locally built unsigned or temporarily signed APKs
+must not replace officially published, persistently signed development APKs.
 
 Android requires uninstalling a previously installed dev.24 APK **once**
 to switch from its ephemeral debug certificate to the persistent dev.25
