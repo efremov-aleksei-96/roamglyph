@@ -28,6 +28,10 @@ REQUIRED.add(("com.sensareth.roamglyph.map.OfflineMapStoreAndroidTest",
               "invalidReplacementPreservesMapAndLocalDeletionNeedsNoNetwork"))
 
 
+REQUIRED.add(("com.sensareth.roamglyph.map.FogRasterAndroidTest",
+              "distanceFieldPyramidPreservesSourceBoundary"))
+
+
 REQUIRED_UNIT = {
     ("com.sensareth.roamglyph.data.BackupCellValidationTest", name)
     for name in (

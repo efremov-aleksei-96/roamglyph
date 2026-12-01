@@ -99,7 +99,7 @@ final class FogDistanceFieldRaster {
                     pixels, workSize, workSize, feather, cancelled);
             int[] smoothed = FogSignedDistanceField.softenWithinSource(
                     pixels, sourceAlpha, workSize, workSize, cancelled);
-            work.setPixels(smoothed, 0, workSize, 0, 0, workSize);
+            work.setPixels(smoothed, 0, workSize, 0, 0, workSize, workSize);
 
             // Off-tile sampling halo is stripped only AFTER the distance
             // transform, allowing adjacent world tiles to share boundaries.
