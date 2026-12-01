@@ -41,6 +41,7 @@ import androidx.core.content.ContextCompat;
 import com.sensareth.roamglyph.data.BackupManager;
 import com.sensareth.roamglyph.data.DiscoveryEntity;
 import com.sensareth.roamglyph.data.ExplorationRepository;
+import com.sensareth.roamglyph.data.GpsAcceptancePolicy;
 import com.sensareth.roamglyph.map.DiscoveryClassifier;
 import com.sensareth.roamglyph.map.DiscoveryEngine;
 import com.sensareth.roamglyph.map.DiscoveryHitPolicy;
@@ -249,7 +250,10 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
             boolean accepted = intent.getBooleanExtra(TrackingService.EXTRA_ACCEPTED, true);
 
             if (intent.hasExtra(TrackingService.EXTRA_LAT)
-                    && intent.hasExtra(TrackingService.EXTRA_LNG)) {
+                    && intent.hasExtra(TrackingService.EXTRA_LNG)
+                    && GpsAcceptancePolicy.hasValidCoordinates(
+                            intent.getDoubleExtra(TrackingService.EXTRA_LAT, Double.NaN),
+                            intent.getDoubleExtra(TrackingService.EXTRA_LNG, Double.NaN))) {
                 hasLocation = true;
                 lastLat = intent.getDoubleExtra(TrackingService.EXTRA_LAT, 0.0);
                 lastLng = intent.getDoubleExtra(TrackingService.EXTRA_LNG, 0.0);
@@ -1115,6 +1119,8 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
     }
 
     private void acceptCurrentLocation(Location location, boolean centerWhenReady) {
+        if (!GpsAcceptancePolicy.hasValidCoordinates(
+                location.getLatitude(), location.getLongitude())) return;
         hasLocation = true;
         locationEnabled = true;
         lastLat = location.getLatitude();
@@ -1134,10 +1140,13 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
 
     private void loadStoredLocation() {
         if (!store.hasLastLocation()) return;
+        double latitude = store.getLastLatitude();
+        double longitude = store.getLastLongitude();
+        if (!GpsAcceptancePolicy.hasValidCoordinates(latitude, longitude)) return;
 
         hasLocation = true;
-        lastLat = store.getLastLatitude();
-        lastLng = store.getLastLongitude();
+        lastLat = latitude;
+        lastLng = longitude;
         lastAccuracy = store.getLastAccuracy();
     }
 

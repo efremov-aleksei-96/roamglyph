@@ -24,6 +24,22 @@ public final class GpsAcceptancePolicy {
                     && fixElapsedNanos <= lastAcceptedElapsedNanos);
     }
 
+    public static boolean hasValidCoordinates(double latitude, double longitude) {
+        return Double.isFinite(latitude) && Double.isFinite(longitude)
+                && latitude >= -90.0 && latitude <= 90.0
+                && longitude >= -180.0 && longitude <= 180.0;
+    }
+
+    @Nullable
+    static Float finiteSpeedOrNull(float speed) {
+        return Float.isFinite(speed) ? speed : null;
+    }
+
+    @Nullable
+    static Double finiteAltitudeOrNull(double altitude) {
+        return Double.isFinite(altitude) ? altitude : null;
+    }
+
     @Nullable
     public static String rejectionReason(
             long timestampMs,
@@ -32,12 +48,7 @@ public final class GpsAcceptancePolicy {
             float accuracyM,
             @Nullable GpsPointEntity previousAccepted
     ) {
-        if (!Double.isFinite(latitude)
-                || !Double.isFinite(longitude)
-                || latitude < -90.0
-                || latitude > 90.0
-                || longitude < -180.0
-                || longitude > 180.0) {
+        if (!hasValidCoordinates(latitude, longitude)) {
             return "invalid_coordinate";
         }
 

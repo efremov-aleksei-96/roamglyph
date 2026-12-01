@@ -665,7 +665,8 @@ public final class BackupManager {
         reader.endObject();
 
         if (id == null || id.isBlank()) throw new IOException("Missing session id");
-        if (started <= 0L || distance < 0.0 || acceptedPoints < 0L || newCells < 0L) {
+        if (started <= 0L || !Double.isFinite(distance) || distance < 0.0
+                || acceptedPoints < 0L || newCells < 0L) {
             throw new IOException("Invalid session");
         }
 
@@ -835,14 +836,11 @@ public final class BackupManager {
 
     private static void validatePoint(GpsPointEntity point) throws IOException {
         if (point.timestampMs <= 0L
-                || !Double.isFinite(point.latitude)
-                || !Double.isFinite(point.longitude)
-                || point.latitude < -90.0
-                || point.latitude > 90.0
-                || point.longitude < -180.0
-                || point.longitude > 180.0
+                || !GpsAcceptancePolicy.hasValidCoordinates(point.latitude, point.longitude)
                 || !Float.isFinite(point.accuracyM)
-                || point.accuracyM < 0f) {
+                || point.accuracyM < 0f
+                || (point.speedMps != null && !Float.isFinite(point.speedMps))
+                || (point.altitudeM != null && !Double.isFinite(point.altitudeM))) {
             throw new IOException("Invalid GPS point");
         }
 

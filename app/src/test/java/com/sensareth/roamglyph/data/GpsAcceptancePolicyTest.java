@@ -9,6 +9,28 @@ import static org.junit.Assert.assertTrue;
 
 public class GpsAcceptancePolicyTest {
     @Test
+    public void invalidCoordinatesNeverQualifyForPersistence() {
+        assertTrue(GpsAcceptancePolicy.hasValidCoordinates(-90, 180));
+        assertTrue(GpsAcceptancePolicy.hasValidCoordinates(90, -180));
+        assertFalse(GpsAcceptancePolicy.hasValidCoordinates(90.0001, 0));
+        assertFalse(GpsAcceptancePolicy.hasValidCoordinates(0, -180.0001));
+        assertFalse(GpsAcceptancePolicy.hasValidCoordinates(Double.NaN, 0));
+        assertFalse(GpsAcceptancePolicy.hasValidCoordinates(0, Double.POSITIVE_INFINITY));
+        assertEquals("invalid_coordinate", GpsAcceptancePolicy.rejectionReason(
+                1_000L, 91, 0, 5f, null));
+    }
+
+    @Test
+    public void nonFiniteOptionalMeasurementsAreOmitted() {
+        assertNull(GpsAcceptancePolicy.finiteSpeedOrNull(Float.NaN));
+        assertNull(GpsAcceptancePolicy.finiteSpeedOrNull(Float.POSITIVE_INFINITY));
+        assertNull(GpsAcceptancePolicy.finiteAltitudeOrNull(Double.NEGATIVE_INFINITY));
+        assertNull(GpsAcceptancePolicy.finiteAltitudeOrNull(Double.NaN));
+        assertEquals(Float.valueOf(5f), GpsAcceptancePolicy.finiteSpeedOrNull(5f));
+        assertEquals(Double.valueOf(-20.0), GpsAcceptancePolicy.finiteAltitudeOrNull(-20.0));
+    }
+
+    @Test
     public void rejectsPoorAccuracy() {
         assertEquals(
                 "accuracy",

@@ -273,6 +273,14 @@ public final class ExplorationRepository {
             @NonNull Location location,
             @NonNull H3Core h3
     ) {
+        // Invalid coordinates cannot be represented by the portable backup.
+        // Do not persist fabricated coordinates or reveal any cells for them.
+        if (!GpsAcceptancePolicy.hasValidCoordinates(
+                location.getLatitude(), location.getLongitude())) {
+            return new TrackingResult(false, "invalid_coordinate",
+                    dao.countVisitedCells(), 0, 0.0,
+                    java.util.Collections.emptyList());
+        }
         long timestampMs = location.getTime() > 0L
                 ? location.getTime()
                 : System.currentTimeMillis();
@@ -316,8 +324,10 @@ public final class ExplorationRepository {
                 location.getLatitude(),
                 location.getLongitude(),
                 accuracyM,
-                location.hasSpeed() ? location.getSpeed() : null,
-                location.hasAltitude() ? location.getAltitude() : null,
+                location.hasSpeed()
+                        ? GpsAcceptancePolicy.finiteSpeedOrNull(location.getSpeed()) : null,
+                location.hasAltitude()
+                        ? GpsAcceptancePolicy.finiteAltitudeOrNull(location.getAltitude()) : null,
                 location.getProvider(),
                 accepted,
                 centerCell,

@@ -23,6 +23,7 @@ import androidx.core.app.ServiceCompat;
 import androidx.core.content.ContextCompat;
 
 import com.sensareth.roamglyph.data.ExplorationRepository;
+import com.sensareth.roamglyph.data.GpsAcceptancePolicy;
 import com.sensareth.roamglyph.data.TrackingResult;
 import com.uber.h3core.H3Core;
 
@@ -171,6 +172,11 @@ public final class TrackingService extends Service implements LocationListener {
 
     @Override
     public void onLocationChanged(@NonNull Location location) {
+        if (!GpsAcceptancePolicy.hasValidCoordinates(
+                location.getLatitude(), location.getLongitude())) {
+            broadcastState(null, false, false, "invalid_coordinate");
+            return;
+        }
         state.saveLastLocation(location);
         Location snapshot = new Location(location);
 
