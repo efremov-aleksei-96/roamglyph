@@ -882,13 +882,16 @@ public final class BackupManager {
         }
     }
 
-    private static void validateCell(H3Core h3, String cell) throws IOException {
+    // Package-private for host-JVM H3 regression tests.
+    static void validateCell(H3Core h3, String cell) throws IOException {
         if (cell == null || cell.isBlank()) throw new IOException("Blank H3 cell");
         try {
             synchronized (h3) {
-                h3.cellToBoundary(cell);
+                if (!h3.isValidCell(cell) || h3.getResolution(cell) != H3_RESOLUTION) {
+                    throw new IOException("Invalid H3 resolution-13 cell");
+                }
             }
-        } catch (Throwable error) {
+        } catch (RuntimeException error) {
             throw new IOException("Invalid H3 cell", error);
         }
     }

@@ -50,6 +50,9 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      - name: Verify smoke assertion negative controls
+        run: python3 scripts/check-runtime-smoke.py --self-test
+
       - name: Launch app without Google APIs
         uses: reactivecircus/android-emulator-runner@v2.38.0
         with:
@@ -61,22 +64,11 @@ jobs:
           emulator-options: -no-snapshot-load -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
           script: |
             gradle --no-daemon :app:connectedDebugAndroidTest
-            adb logcat -c
+            python3 scripts/check-runtime-smoke.py --results
             adb install -r app/build/outputs/apk/debug/app-debug.apk
             adb shell pm grant com.sensareth.roamglyph android.permission.ACCESS_FINE_LOCATION
             adb shell pm grant com.sensareth.roamglyph android.permission.POST_NOTIFICATIONS || true
-            adb shell am start -W -n com.sensareth.roamglyph/.MainActivity
-            sleep 8
-            adb shell dumpsys activity activities | grep -q "com.sensareth.roamglyph/.MainActivity" || { echo "MainActivity is not present after launch"; adb logcat -d; exit 1; }
-            adb logcat -d -v brief > /tmp/roamglyph-logcat.txt
-            ! grep -q "FATAL EXCEPTION.*com.sensareth.roamglyph" /tmp/roamglyph-logcat.txt || (echo "Fatal Roamglyph exception detected"; cat /tmp/roamglyph-logcat.txt; exit 1)
-
-            adb logcat -c
-            adb shell am start -W -n com.sensareth.roamglyph/.HistoryActivity
-            sleep 4
-            adb shell dumpsys activity activities | grep -q "com.sensareth.roamglyph/.HistoryActivity" || { echo "HistoryActivity is not present after launch"; adb logcat -d; exit 1; }
-            adb logcat -d -v brief > /tmp/roamglyph-history-logcat.txt
-            ! grep -q "FATAL EXCEPTION.*com.sensareth.roamglyph" /tmp/roamglyph-history-logcat.txt || (echo "Fatal HistoryActivity exception detected"; cat /tmp/roamglyph-history-logcat.txt; exit 1)
+            python3 scripts/check-runtime-smoke.py --launch
 
             echo "Default AOSP emulator launch passed: Roamglyph has no Google Play Services runtime requirement."
             echo "HistoryActivity empty-database launch passed."

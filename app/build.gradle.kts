@@ -125,6 +125,8 @@ dependencies {
     annotationProcessor("androidx.room:room-compiler:2.8.5")
 
     testImplementation("junit:junit:4.13.2")
+    // Desktop native H3 for host-JVM validation; not packaged in the APK.
+    testImplementation("com.uber:h3:4.5.0")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }
