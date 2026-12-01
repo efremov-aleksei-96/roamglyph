@@ -23,6 +23,11 @@ public final class VisitedStore {
     private static final String KEY_RENDERER_V2 = "renderer_v2_test";
     private static final String KEY_RENDERER_V3 = "renderer_v3_test";
     private static final String KEY_RENDERER_V4 = "renderer_v4_organic_test";
+    // Rendering pipeline A/B experiment. False preserves the faster SurfaceView.
+    private static final String KEY_TEXTURE_MAP_TEST = "texture_map_composition_test";
+    // Purely experimental visual frame-trigger preference. Default unchanged.
+    private static final String KEY_FOG_MAP_FRAME_SYNC = "fog_map_frame_sync_test";
+    private static final String KEY_QUICK_MAP_ACCESS_MODE = "quick_map_access_mode";
     private static final String KEY_DISCOVERIES_ENABLED = "discoveries_enabled";
     private static final String KEY_HAS_LOCATION = "has_location";
     private static final String KEY_LAT = "last_lat";
@@ -127,6 +132,36 @@ public final class VisitedStore {
 
     public void setRendererV4Enabled(boolean enabled) {
         prefs.edit().putBoolean(KEY_RENDERER_V4, enabled).apply();
+    }
+
+    /** A/B test only. Never affects H3 cells, GPS routes or fog shape. */
+    public boolean isTextureMapTestEnabled() {
+        return prefs.getBoolean(KEY_TEXTURE_MAP_TEST, false);
+    }
+
+    public void setTextureMapTestEnabled(boolean enabled) {
+        prefs.edit().putBoolean(KEY_TEXTURE_MAP_TEST, enabled).apply();
+    }
+
+    /** A/B test only. Independent of GPS history and fog tile coverage. */
+    public boolean isFogMapFrameSyncEnabled() {
+        return prefs.getBoolean(KEY_FOG_MAP_FRAME_SYNC, false);
+    }
+
+    public void setFogMapFrameSyncEnabled(boolean enabled) {
+        prefs.edit().putBoolean(KEY_FOG_MAP_FRAME_SYNC, enabled).apply();
+    }
+
+    /** Full on dev builds by default; purely a UI shortcut preference. */
+    public int getQuickMapAccessMode() {
+        return com.sensareth.roamglyph.map.QuickMapAccessMode.normalize(
+                prefs.getInt(KEY_QUICK_MAP_ACCESS_MODE,
+                        com.sensareth.roamglyph.map.QuickMapAccessMode.FULL));
+    }
+
+    public void setQuickMapAccessMode(int mode) {
+        prefs.edit().putInt(KEY_QUICK_MAP_ACCESS_MODE,
+                com.sensareth.roamglyph.map.QuickMapAccessMode.normalize(mode)).apply();
     }
 
     public boolean isDiscoveriesEnabled() {

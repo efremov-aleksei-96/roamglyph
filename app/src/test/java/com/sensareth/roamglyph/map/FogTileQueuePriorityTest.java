@@ -73,7 +73,7 @@ public final class FogTileQueuePriorityTest {
                 jobs, Collections.singleton(key(7)), x -> x));
     }
 
-    @Test public void haloPrefetchWaitsForVisibleTilesButNeverBlocksVisible() {
+    @Test public void newPrefetchWaitsButOnScreenJobsNeverDo() {
         assertTrue(FogTileQueuePriority.deferPrefetch(true, true, false));
         assertTrue(!FogTileQueuePriority.deferPrefetch(true, true, true));
         assertTrue(!FogTileQueuePriority.deferPrefetch(true, false, false));

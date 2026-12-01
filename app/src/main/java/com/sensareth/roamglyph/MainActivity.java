@@ -20,6 +20,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.format.Formatter;
 import android.view.Gravity;
 import android.view.View;
@@ -46,7 +47,12 @@ import com.sensareth.roamglyph.map.DiscoveryHitPolicy;
 import com.sensareth.roamglyph.map.DiscoveryOverlayBuilder;
 import com.sensareth.roamglyph.map.ExplorationCoverageIndex;
 import com.sensareth.roamglyph.map.FogOverlayView;
+import com.sensareth.roamglyph.map.FogRendererChoice;
+import com.sensareth.roamglyph.map.QuickMapAccessMode;
+import com.sensareth.roamglyph.map.MapScaleMath;
+import com.sensareth.roamglyph.map.MapScaleRulerView;
 import com.sensareth.roamglyph.map.FogGpsCorridors;
+import com.sensareth.roamglyph.map.FogMapFrameGate;
 import com.sensareth.roamglyph.map.FogFrameMetrics;
 import com.sensareth.roamglyph.map.FogPerformanceDiagnostics;
 import com.sensareth.roamglyph.map.OfflineMapStore;
@@ -64,6 +70,7 @@ import org.maplibre.android.camera.CameraPosition;
 import org.maplibre.android.geometry.LatLngBounds;
 import org.maplibre.android.geometry.VisibleRegion;
 import org.maplibre.android.maps.MapLibreMap;
+import org.maplibre.android.maps.MapLibreMapOptions;
 import org.maplibre.android.maps.MapView;
 import org.maplibre.android.maps.OnMapReadyCallback;
 import org.maplibre.android.maps.Style;
@@ -90,6 +97,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -130,6 +138,7 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
     private static final String LOCATION_LAYER_ID = "roamglyph-current-location-dot";
 
     private MapView mapView;
+    private AutoBenchmarkRunner benchmarkRunner;
     private FogOverlayView fogOverlayView;
     private FogFrameMetrics frameMetrics;
     private FogPerformanceDiagnostics performanceDiagnostics;
@@ -137,11 +146,67 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
     private MapLibreMap map;
     private Button trackingButton;
     private Button locateButton;
+    private LinearLayout quickMapTools;
+    private Button quickShareButton;
+    private Button quickResetButton;
     private TextView stateText;
     private TextView statsText;
     private TextView gpsText;
     private TextView mapZoomText;
+    private MapScaleRulerView mapScaleRuler;
+    private long lastMapScaleRefreshMs;
     private int displayedZoomTenth = Integer.MIN_VALUE;
+    private VisitedStore store;
+    private volatile boolean mapLifecycleResumed;
+    private long lastCameraMotionAtNanos;
+    private long lastCameraMotionHandledAtNanos;
+    private boolean frameFallbackPending;
+    private boolean frameFallbackIsRetry;
+    private final Runnable frameFallback = new Runnable() {
+        @Override public void run() {
+            frameFallbackPending = false;
+            frameFallbackIsRetry = false;
+            if (!isDestroyed() && mapLifecycleResumed && store != null
+                    && AutoBenchmarkRunner.mapFrameSync(store) && fogOverlayView != null) {
+                // MapLibre may skip a finish callback even AFTER camera idle.
+                // Keep showing the latest conservative fog projection while
+                // awaiting a matching render-start/finish pair.
+                fogOverlayView.invalidate();
+                if (performanceDiagnostics != null) {
+                    performanceDiagnostics.recordMapFrameFallback();
+                }
+                if (lastCameraMotionAtNanos > lastCameraMotionHandledAtNanos
+                        && mapView != null) {
+                    frameFallbackPending = true;
+                    frameFallbackIsRetry = true;
+                    mapView.postDelayed(this, 250L);
+                }
+            }
+        }
+    };
+    // Pair MapLibre render-start and render-finish notifications in FIFO order.
+    // A finish notification's timestamp alone can describe an OLD camera frame
+    // that finished AFTER a newer camera position was requested.
+    // Bounded queue: lost/mismatched callbacks fail closed to the 80ms fallback.
+    private final ArrayBlockingQueue<Long> frameStartTimes = new ArrayBlockingQueue<>(64);
+    private final MapView.OnWillStartRenderingFrameListener mapFrameStartListener = () -> {
+        long startedAtNs = SystemClock.elapsedRealtimeNanos();
+        if (!frameStartTimes.offer(startedAtNs)) {
+            frameStartTimes.poll();
+            frameStartTimes.offer(startedAtNs);
+        }
+    };
+    private final MapView.OnDidFinishRenderingFrameListener mapFrameListener =
+            (fully, frameEncodingTime, frameRenderingTime) -> {
+                long callbackAtNs = SystemClock.elapsedRealtimeNanos();
+                Long startNs = frameStartTimes.poll();
+                long frameStartedAtNs = startNs == null ? -1L : startNs;
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    onRenderedMapFrame(callbackAtNs, frameStartedAtNs);
+                } else {
+                    runOnUiThread(() -> onRenderedMapFrame(callbackAtNs, frameStartedAtNs));
+                }
+            };
 
     private final Set<String> visited = new HashSet<>();
     private final AtomicBoolean refreshPending = new AtomicBoolean(false);
@@ -150,7 +215,6 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
     private final ExplorationCoverageIndex coverageIndex = new ExplorationCoverageIndex();
     private final AtomicLong gpsCorridorGeneration = new AtomicLong();
     private long lastGpsCorridorLoadAt;
-    private VisitedStore store;
     private ExplorationRepository repository;
     private ExecutorService dataExecutor;
     private ExecutorService overlayExecutor;
@@ -193,7 +257,7 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
                 renderCurrentLocation();
                 setLocateAvailable(true);
 
-                if (!autoCentered) {
+                if (!autoCentered && !AutoBenchmarkRunner.isRunning()) {
                     centerOnCurrentLocation(true);
                     autoCentered = true;
                 }
@@ -228,8 +292,8 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
                 }
             }
             updateUi(accepted);
-            if (accepted && (store.isRendererV3Enabled()
-                    || store.isRendererV4Enabled())) refreshGpsCorridors();
+            if (accepted && (AutoBenchmarkRunner.rendererChoice(store) == 2
+                    || AutoBenchmarkRunner.rendererChoice(store) == 3)) refreshGpsCorridors();
         }
     };
 
@@ -319,7 +383,10 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
 
         FrameLayout root = new FrameLayout(this);
 
-        mapView = new MapView(this);
+        // Optional diagnostic A/B: same exact fog/GPS data with different
+        // Android compositor paths. Default remains fast GLSurfaceView.
+        mapView = new MapView(this, new MapLibreMapOptions()
+                .textureMode(AutoBenchmarkRunner.textureView(store)));
         mapView.onCreate(savedInstanceState);
         mapView.getMapAsync(this);
         root.addView(
@@ -332,17 +399,18 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
 
         if ((getApplicationInfo().flags
                 & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
-            performanceDiagnostics = new FogPerformanceDiagnostics(store.isFogEnabled());
+            performanceDiagnostics = new FogPerformanceDiagnostics(AutoBenchmarkRunner.fogEnabled(store));
         }
 
         // Foreground screen-space fog cannot expose a strip during a rapid
         // gesture while MapLibre updates/clips its world GeoJSON sources.
         fogOverlayView = new FogOverlayView(this);
         fogOverlayView.setPerformanceDiagnostics(performanceDiagnostics);
-        fogOverlayView.setRendererV2(store.isRendererV2Enabled());
-        fogOverlayView.setRendererV3(store.isRendererV3Enabled());
-        fogOverlayView.setRendererV4(store.isRendererV4Enabled());
-        fogOverlayView.setFogEnabled(store.isFogEnabled());
+        fogOverlayView.setRendererV2(AutoBenchmarkRunner.rendererChoice(store) == 1);
+        fogOverlayView.setRendererV3(AutoBenchmarkRunner.rendererChoice(store) == 2);
+        fogOverlayView.setRendererV4(AutoBenchmarkRunner.rendererChoice(store) == 3);
+        fogOverlayView.setMapFrameSyncEnabled(AutoBenchmarkRunner.mapFrameSync(store));
+        fogOverlayView.setFogEnabled(AutoBenchmarkRunner.fogEnabled(store));
         root.addView(
                 fogOverlayView,
                 new FrameLayout.LayoutParams(
@@ -369,6 +437,22 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
         attributionLp.gravity = Gravity.BOTTOM | Gravity.START;
         attributionLp.setMargins(dp(10), 0, 0, dp(6));
         root.addView(mapAttribution, attributionLp);
+
+        // Everyday exploration feature: a projection-based metric ruler,
+        // entirely offline, independent of GPS/tracking/fog renderer.
+        // Reserve the entire tracking button zone in narrow portrait windows.
+        mapScaleRuler = new MapScaleRulerView(this);
+        // Keep the painted line at 54dp from screen left (was 81dp),
+        // one third closer to the edge. Wider transparent view is only for
+        // caption clearance on long metric labels such as "1000 km".
+        // Projection samples the actual line X, not the view's right edge.
+        FrameLayout.LayoutParams scaleLp = new FrameLayout.LayoutParams(
+                dp(112), dp(144));
+        scaleLp.gravity = Gravity.BOTTOM | Gravity.START;
+        // Tracking button occupies bottom 32–84dp; a 16dp clearance
+        // avoids overlap even when its localized text is wide.
+        scaleLp.setMargins(dp(10), 0, 0, dp(100));
+        root.addView(mapScaleRuler, scaleLp);
 
         LinearLayout statusCard = new LinearLayout(this);
         statusCard.setOrientation(LinearLayout.VERTICAL);
@@ -406,6 +490,31 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
         statusLp.gravity = Gravity.TOP;
         statusLp.setMargins(dp(16), dp(52), dp(72), 0);
         root.addView(statusCard, statusLp);
+
+        // In split screen, hide the ruler if the raised bottom position
+        // collides with the (variable-height) status card. Restore it once
+        // the window grows or the card contracts, with a fresh projection.
+        Runnable fitRulerToWindow = () -> {
+            int rulerTop = root.getHeight() - dp(100) - dp(144);
+            boolean fits = root.getHeight() > 0 && statusCard.getHeight() > 0
+                    && rulerTop >= statusCard.getBottom() + dp(12);
+            boolean wasAllowed = mapScaleRuler.isLayoutAllowed();
+            mapScaleRuler.setLayoutAllowed(fits);
+            if (fits && (!wasAllowed || mapScaleRuler.getWidth() > 0)) {
+                root.post(() -> updateMapScaleRuler(true));
+            }
+        };
+        root.addOnLayoutChangeListener((v, left, top, right, bottom,
+                oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (right - left != oldRight - oldLeft
+                    || bottom - top != oldBottom - oldTop) {
+                fitRulerToWindow.run();
+            }
+        });
+        statusCard.addOnLayoutChangeListener((v, left, top, right, bottom,
+                oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (bottom - top != oldBottom - oldTop) fitRulerToWindow.run();
+        });
 
         Button menuButton = new Button(this);
         menuButton.setAllCaps(false);
@@ -511,12 +620,72 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
         zoomLp.setMargins(0, 0, dp(16), dp(173));
         root.addView(zoomControls, zoomLp);
 
+        // Fast A/B tools sit ABOVE existing zoom controls, never replacing
+        // the regular menu. Three actions in Full, one in Basic, none in Off.
+        if (performanceDiagnostics != null) {
+            quickMapTools = new LinearLayout(this);
+            quickMapTools.setOrientation(LinearLayout.VERTICAL);
+            GradientDrawable quickBackground = new GradientDrawable();
+            quickBackground.setColor(0xE6202124);
+            quickBackground.setCornerRadius(dp(12));
+            quickMapTools.setBackground(quickBackground);
+            quickMapTools.setElevation(dp(5));
+
+            Button renderButton = makeQuickMapButton("⚙",
+                    R.string.quick_render_content);
+            renderButton.setOnClickListener(this::showQuickRenderingMenu);
+            quickMapTools.addView(renderButton,
+                    new LinearLayout.LayoutParams(dp(56), dp(52)));
+
+            View firstSeparator = new View(this);
+            firstSeparator.setBackgroundColor(0x55FFFFFF);
+            quickMapTools.addView(firstSeparator,
+                    new LinearLayout.LayoutParams(dp(56), dp(1)));
+
+            quickShareButton = makeQuickMapButton("↗",
+                    R.string.quick_share_content);
+            quickShareButton.setOnClickListener(v -> sharePerformanceDiagnostics(
+                    buildPerformanceReport()));
+            quickMapTools.addView(quickShareButton,
+                    new LinearLayout.LayoutParams(dp(56), dp(52)));
+
+            quickResetButton = makeQuickMapButton("↻",
+                    R.string.quick_reset_content);
+            quickResetButton.setOnClickListener(v -> resetPerformanceDiagnostics());
+            quickMapTools.addView(quickResetButton,
+                    new LinearLayout.LayoutParams(dp(56), dp(52)));
+
+            FrameLayout.LayoutParams quickLp = new FrameLayout.LayoutParams(
+                    dp(56), FrameLayout.LayoutParams.WRAP_CONTENT
+            );
+            quickLp.gravity = Gravity.BOTTOM | Gravity.END;
+            // Zoom control top is 312dp above bottom; retain a 16dp gap.
+            quickLp.setMargins(0, 0, dp(16), dp(328));
+            root.addView(quickMapTools, quickLp);
+            updateQuickMapToolsVisibility();
+            // Rotation and split-screen can shorten the window without an
+            // Activity restart. Reflow shortcuts horizontally on short views
+            // so Share/Reset do not become clipped above zoom controls.
+            root.addOnLayoutChangeListener((v, left, top, right, bottom,
+                    oldLeft, oldTop, oldRight, oldBottom) -> {
+                if (bottom - top != oldBottom - oldTop
+                        || right - left != oldRight - oldLeft) {
+                    positionQuickMapTools(bottom - top);
+                }
+            });
+        }
+
         setContentView(root);
+        benchmarkRunner = new AutoBenchmarkRunner(this, mapView, fogOverlayView,
+                performanceDiagnostics, () -> {
+                    lastGpsCorridorLoadAt = 0L;
+                    refreshGpsCorridors();
+                });
         appUpdates = new AppUpdateManager(this, () -> tracking);
         if ((getApplicationInfo().flags
                 & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             frameMetrics = new FogFrameMetrics(
-                    getWindow(), store.isFogEnabled(), performanceDiagnostics);
+                    getWindow(), AutoBenchmarkRunner.fogEnabled(store), performanceDiagnostics);
             frameMetrics.start();
         }
         setLocateAvailable(hasLocation);
@@ -536,20 +705,43 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
     @Override
     public void onMapReady(@NonNull MapLibreMap mapLibreMap) {
         map = mapLibreMap;
+        // A process may die after MapView saved disabled benchmark gestures.
+        // The benchmark is process-local: restore regular gestures when absent.
+        if (!AutoBenchmarkRunner.isRunning())
+            map.getUiSettings().setAllGesturesEnabled(true);
+        benchmarkRunner.setMap(map);
         fogOverlayView.attachMap(map);
         if (h3 != null) fogOverlayView.attachCoverage(h3, coverageIndex);
         updateMapZoomLabel();
+        updateMapScaleRuler(true);
 
+        mapView.addOnWillStartRenderingFrameListener(mapFrameStartListener);
+        mapView.addOnDidFinishRenderingFrameListener(mapFrameListener);
         map.addOnCameraMoveListener(() -> {
             updateMapZoomLabel();
-            // Existing world tiles move synchronously with MapLibre;
-            // only missing neighbours are queued in the background.
-            fogOverlayView.invalidate();
+            updateMapScaleRuler(false);
+            lastCameraMotionAtNanos = SystemClock.elapsedRealtimeNanos();
+            if (AutoBenchmarkRunner.mapFrameSync(store)) {
+                scheduleMapFrameFallback();
+            } else {
+                fogOverlayView.invalidate();
+            }
+            // Request missing geography independently of frame invalidation.
             fogOverlayView.requestTiles();
         });
         map.addOnCameraIdleListener(() -> {
             updateMapZoomLabel();
-            fogOverlayView.invalidate();
+            updateMapScaleRuler(true);
+            if (AutoBenchmarkRunner.mapFrameSync(store)) {
+                // Camera idle is NOT proof that the latest GL frame rendered.
+                // A late/missing finish callback must leave the rescue armed.
+                if (lastCameraMotionAtNanos > lastCameraMotionHandledAtNanos) {
+                    scheduleMapFrameFallback();
+                }
+            } else {
+                cancelMapFrameFallback();
+                fogOverlayView.invalidate();
+            }
             scheduleViewportOverlay();
             requestDiscoveryScan();
         });
@@ -564,6 +756,54 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
         loadActiveMapStyle();
     }
 
+    private void scheduleMapFrameFallback() {
+        if (mapView == null) return;
+        if (frameFallbackPending) {
+            if (!frameFallbackIsRetry) return;
+            // An older camera's 250ms retry must NOT delay a new camera
+            // generation. Replace it with a fresh rescue within 80ms.
+            mapView.removeCallbacks(frameFallback);
+            frameFallbackPending = false;
+            frameFallbackIsRetry = false;
+        }
+        frameFallbackPending = true;
+        mapView.postDelayed(frameFallback, 80L);
+    }
+
+    private void cancelMapFrameFallback() {
+        if (mapView != null && frameFallbackPending) {
+            mapView.removeCallbacks(frameFallback);
+            frameFallbackPending = false;
+            frameFallbackIsRetry = false;
+        }
+    }
+
+    private void onRenderedMapFrame(long callbackAtNs, long frameStartedAtNs) {
+        if (!mapLifecycleResumed || isFinishing() || isDestroyed()
+                || fogOverlayView == null || store == null) return;
+        // The current camera may move DURING an older frame's rendering.
+        // Accept only a frame whose render-start comes after that movement.
+        // Otherwise keep the fallback armed for the most recent camera.
+        boolean corresponding = FogMapFrameGate.isCurrentCameraFrame(
+                lastCameraMotionAtNanos, lastCameraMotionHandledAtNanos,
+                frameStartedAtNs, callbackAtNs);
+        long deltaNs = corresponding
+                ? callbackAtNs - lastCameraMotionAtNanos : -1L;
+        if (performanceDiagnostics != null) {
+            performanceDiagnostics.recordRenderedMapFrame(deltaNs);
+        }
+        // An actual rendered frame is preferable to the 80ms fallback.
+        if (corresponding) {
+            lastCameraMotionHandledAtNanos = lastCameraMotionAtNanos;
+            cancelMapFrameFallback();
+        }
+        boolean redraw = AutoBenchmarkRunner.mapFrameSync(store) && corresponding;
+        fogOverlayView.onMapFrameCallback(callbackAtNs, redraw);
+        if (redraw && performanceDiagnostics != null) {
+            performanceDiagnostics.recordMapFrameRedraw();
+        }
+    }
+
     private void updateMapZoomLabel() {
         if (map == null || mapZoomText == null) return;
         CameraPosition position = map.getCameraPosition();
@@ -574,6 +814,62 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
         String zoom = String.format(Locale.US, "%.1f", tenth / 10.0);
         mapZoomText.setText("z" + zoom);
         mapZoomText.setContentDescription("Current map zoom level " + zoom);
+    }
+
+    /**
+     * Local scale near the lower-left ruler using the *actual* MapLibre
+     * projection, so latitude, tilt and device pixel density are respected.
+     * Never stores or exports the projected coordinates.
+     */
+    private void updateMapScaleRuler(boolean forced) {
+        if (map == null || mapScaleRuler == null || mapView == null
+                || !mapScaleRuler.isLayoutAllowed()
+                || AutoBenchmarkRunner.isRunning()) return;
+        int width = mapView.getWidth();
+        int height = mapView.getHeight();
+        if (width < dp(120) || height < dp(255)
+                || mapScaleRuler.getWidth() <= 0
+                || mapScaleRuler.getHeight() <= 0) return;
+        long now = SystemClock.uptimeMillis();
+        if (!forced && now - lastMapScaleRefreshMs < 160L) return;
+        lastMapScaleRefreshMs = now;
+        try {
+            // Use the actual vertical line endpoints. In pitched maps,
+            // ground meters per pixel depend on the row being sampled.
+            float x = mapScaleRuler.getLeft()
+                    + mapScaleRuler.distanceBarX() - mapView.getLeft();
+            float y = mapScaleRuler.getTop()
+                    + mapScaleRuler.distanceBarTopY() - mapView.getTop();
+            float referencePixels = dp(115);
+            org.maplibre.android.geometry.LatLng first =
+                    map.getProjection().fromScreenLocation(new PointF(x, y));
+            org.maplibre.android.geometry.LatLng second =
+                    map.getProjection().fromScreenLocation(
+                            new PointF(x, y + referencePixels));
+            if (first == null || second == null) return;
+            double referenceMeters = MapScaleMath.distanceMeters(
+                    first.getLatitude(), first.getLongitude(),
+                    second.getLatitude(), second.getLongitude());
+            double nice = MapScaleMath.niceDistanceMeters(referenceMeters);
+            if (!Double.isFinite(nice)) return;
+            // Vertical screen projection is nonlinear when the map is pitched.
+            // Solve the painted lower tick Y directly from the projection.
+            float exactPixels = MapScaleMath.projectedLengthForDistance(
+                    nice, referencePixels, pixelOffset -> {
+                        org.maplibre.android.geometry.LatLng target =
+                                map.getProjection().fromScreenLocation(
+                                        new PointF(x, y + (float) pixelOffset));
+                        return target == null ? Double.NaN
+                                : MapScaleMath.distanceMeters(
+                                        first.getLatitude(), first.getLongitude(),
+                                        target.getLatitude(), target.getLongitude());
+                    });
+            if (!Float.isFinite(exactPixels)) return;
+            mapScaleRuler.updateExact(nice, exactPixels);
+        } catch (IllegalStateException ignored) {
+            // The MapLibre projection can be transiently unavailable while
+            // rotating or recreating a compositor; a later move retries.
+        }
     }
 
     private void loadActiveMapStyle() {
@@ -664,7 +960,11 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
         renderCurrentLocation();
 
         if (!initialMapCameraSet) {
-            if (hasLocation) {
+            CameraPosition benchmarkCamera = AutoBenchmarkRunner.initialCamera();
+            if (benchmarkCamera != null) {
+                map.setCameraPosition(benchmarkCamera);
+                autoCentered = true;
+            } else if (hasLocation) {
                 map.setCameraPosition(
                         new CameraPosition.Builder()
                                 .target(new org.maplibre.android.geometry.LatLng(lastLat, lastLng))
@@ -685,6 +985,7 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
 
         scheduleViewportOverlay();
         requestDiscoveryScan();
+        benchmarkRunner.onStyleReady();
     }
 
     private void requestLocationPermission(boolean forTracking) {
@@ -841,6 +1142,7 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
     }
 
     private void toggleTracking() {
+        if (AutoBenchmarkRunner.isRunning()) return;
         if (h3 == null) {
             gpsText.setText(R.string.h3_unavailable);
             return;
@@ -901,71 +1203,336 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
         startService(service);
     }
 
+    /**
+     * One-screen action menu. Infrequently used data, developer and legal
+     * actions live in compact category dialogs; no existing action is removed.
+     */
     private void showDataMenu(View anchor) {
+        if (AutoBenchmarkRunner.isRunning()) {
+            benchmarkRunner.showStopDialog();
+            return;
+        }
         PopupMenu popup = new PopupMenu(this, anchor);
-        boolean localMapAvailable = OfflineMapStore.hasValidMap(this);
-
         popup.getMenu().add(0, 11, 0, R.string.menu_history);
-        popup.getMenu().add(0, 1, 1, R.string.menu_export_history);
-        popup.getMenu().add(0, 2, 2, R.string.menu_import_history);
-        popup.getMenu().add(
-                0,
-                6,
-                3,
-                store.isFogEnabled() ? R.string.menu_fog_on : R.string.menu_fog_off
-        );
-        popup.getMenu().add(
-                0,
-                7,
-                4,
+        popup.getMenu().add(0, 6, 1,
+                AutoBenchmarkRunner.fogEnabled(store) ? R.string.menu_fog_on : R.string.menu_fog_off);
+        popup.getMenu().add(0, 7, 2,
                 store.isDiscoveriesEnabled()
-                        ? R.string.menu_discoveries_on
-                        : R.string.menu_discoveries_off
-        );
-
-        if (localMapAvailable) {
-            popup.getMenu().add(
-                    0,
-                    8,
-                    5,
-                    store.isOfflineMapEnabled()
-                            ? R.string.menu_use_online_map
-                            : R.string.menu_use_local_map
-            );
-        }
-        popup.getMenu().add(0, 9, 6, R.string.menu_import_local_map);
-        if (localMapAvailable) {
-            popup.getMenu().add(0, 10, 7, R.string.menu_remove_local_map);
-        }
-
-        popup.getMenu().add(0, 3, 8, R.string.menu_refresh_location);
-        popup.getMenu().add(0, 12, 9,
-                getString(R.string.menu_version_changelog, installedVersion()));
-        popup.getMenu().add(0, 13, 10, R.string.menu_check_updates);
+                        ? R.string.menu_discoveries_on : R.string.menu_discoveries_off);
+        popup.getMenu().add(0, 3, 3, R.string.menu_refresh_location);
+        popup.getMenu().add(0, 20, 4, R.string.menu_data_offline);
         if (performanceDiagnostics != null) {
-            popup.getMenu().add(0, 15, 11,
-                    store.isRendererV2Enabled()
-                            ? "Renderer V2 ✓ — switch to V1"
-                            : "Renderer V1 ✓ — try V2 (test)");
-            popup.getMenu().add(0, 16, 12,
-                    store.isRendererV3Enabled()
-                            ? "Renderer V3 ✓ — GPS corridors"
-                            : "Try Renderer V3 — smooth GPS corridors");
-            popup.getMenu().add(0, 17, 13,
-                    store.isRendererV4Enabled()
-                            ? "Renderer V4 ✓ — organic contour"
-                            : "Try V4 — organic shape (test)");
-            popup.getMenu().add(0, 14, 14, R.string.menu_performance_diagnostics);
+            popup.getMenu().add(0, 21, 5, R.string.menu_rendering_diagnostics);
         }
-        popup.getMenu().add(0, 4, 13, R.string.menu_source_code);
-        popup.getMenu().add(0, 5, 12, R.string.menu_privacy);
-
+        popup.getMenu().add(0, 22, 6, R.string.menu_about_updates);
         popup.setOnMenuItemClickListener(item -> {
-            if (item.getItemId() == 11) {
+            int id = item.getItemId();
+            if (id == 20) {
+                showDataOfflineMenu(anchor);
+                return true;
+            }
+            if (id == 21 && performanceDiagnostics != null) {
+                showRenderingMenu(anchor);
+                return true;
+            }
+            if (id == 22) {
+                showAboutUpdatesMenu(anchor);
+                return true;
+            }
+            return handleDataMenuAction(id);
+        });
+        popup.show();
+    }
+
+    /** Data operations preserve the old paused-tracking requirements. */
+    private void showDataOfflineMenu(View anchor) {
+        List<Integer> ids = new ArrayList<>();
+        List<CharSequence> labels = new ArrayList<>();
+        ids.add(1);
+        labels.add(getString(R.string.menu_export_history));
+        ids.add(2);
+        labels.add(getString(R.string.menu_import_history));
+
+        boolean localMapAvailable = OfflineMapStore.hasValidMap(this);
+        if (localMapAvailable) {
+            ids.add(8);
+            labels.add(getString(store.isOfflineMapEnabled()
+                    ? R.string.menu_use_online_map : R.string.menu_use_local_map));
+        }
+        ids.add(9);
+        labels.add(getString(R.string.menu_import_local_map));
+        if (localMapAvailable) {
+            ids.add(10);
+            labels.add(getString(R.string.menu_remove_local_map));
+        }
+        showMenuSection(R.string.menu_data_offline, ids, labels, anchor);
+    }
+
+    /** Small category list; every value is also visible without opening it. */
+    private Button makeQuickMapButton(String icon, int labelRes) {
+        Button button = new Button(this);
+        button.setAllCaps(false);
+        button.setText(icon);
+        button.setTextSize(23f);
+        button.setTextColor(Color.WHITE);
+        button.setBackgroundColor(Color.TRANSPARENT);
+        button.setPadding(0, 0, 0, 0);
+        button.setMinWidth(0);
+        button.setMinHeight(0);
+        button.setContentDescription(getString(labelRes));
+        return button;
+    }
+
+    /** Only the floating tools change; persisted exploration is untouched. */
+    private void positionQuickMapTools(int availableHeightPx) {
+        if (quickMapTools == null) return;
+        // Vertical stack needs at least 640dp to clear the top menu button.
+        boolean shortWindow = availableHeightPx < dp(640);
+        int orientation = shortWindow
+                ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL;
+        boolean orientationChanged = quickMapTools.getOrientation() != orientation;
+        if (orientationChanged) {
+            quickMapTools.setOrientation(orientation);
+            View divider = quickMapTools.getChildAt(1);
+            divider.setLayoutParams(new LinearLayout.LayoutParams(
+                    shortWindow ? dp(1) : dp(56),
+                    shortWindow ? dp(52) : dp(1)
+            ));
+        }
+        FrameLayout.LayoutParams lp =
+                (FrameLayout.LayoutParams) quickMapTools.getLayoutParams();
+        // Full horizontal tools take 169dp; vertical column takes 56dp.
+        lp.width = shortWindow
+                ? FrameLayout.LayoutParams.WRAP_CONTENT : dp(56);
+        if (availableHeightPx < dp(320)) {
+            // In very short multi-window, the space below the status card
+            // would collide with Stop exploration. Place the row ABOVE that
+            // card instead: the existing status starts 52dp below root top.
+            lp.gravity = Gravity.TOP | Gravity.START;
+            lp.setMargins(dp(8), 0, 0, 0);
+        } else if (shortWindow) {
+            // Beneath status card and left of the zoom/location controls.
+            lp.gravity = Gravity.TOP | Gravity.END;
+            lp.setMargins(0, dp(166), dp(80), 0);
+        } else {
+            // Portrait: 16dp above zoom controls.
+            lp.gravity = Gravity.BOTTOM | Gravity.END;
+            lp.setMargins(0, 0, dp(16), dp(328));
+        }
+        quickMapTools.setLayoutParams(lp);
+    }
+
+    private void updateQuickMapToolsVisibility() {
+        if (quickMapTools == null || store == null) return;
+        int mode = store.getQuickMapAccessMode();
+        quickMapTools.setVisibility(
+                QuickMapAccessMode.showRender(mode) ? View.VISIBLE : View.GONE);
+        int detailVisibility = QuickMapAccessMode.showDiagnostics(mode)
+                ? View.VISIBLE : View.GONE;
+        if (quickShareButton != null) quickShareButton.setVisibility(detailVisibility);
+        if (quickResetButton != null) quickResetButton.setVisibility(detailVisibility);
+        // The divider after Render should hide with optional actions.
+        if (quickMapTools.getChildCount() > 1) {
+            quickMapTools.getChildAt(1).setVisibility(detailVisibility);
+        }
+    }
+
+    private void showQuickMapAccessChoices(View anchor) {
+        int current = store.getQuickMapAccessMode();
+        showRenderingChoices(R.string.menu_quick_map_access,
+                QuickMapAccessMode.LABELS, current, anchor, selected -> {
+                    if (selected == current) return;
+                    store.setQuickMapAccessMode(selected);
+                    updateQuickMapToolsVisibility();
+                });
+    }
+
+    /** Fast map shortcut: exactly three rendering groups; standard menu stays intact. */
+    private void showQuickRenderingMenu(View anchor) {
+        if (AutoBenchmarkRunner.isRunning()) {
+            benchmarkRunner.showStopDialog();
+            return;
+        }
+        String[] labels = {
+                getString(R.string.menu_fog_renderer)
+                        + "\n" + FogRendererChoice.label(currentRendererChoice()),
+                getString(R.string.menu_map_compositor)
+                        + "\n" + (AutoBenchmarkRunner.textureView(store)
+                                ? "TextureView" : "GLSurfaceView"),
+                getString(R.string.menu_fog_synchronization)
+                        + "\n" + (AutoBenchmarkRunner.mapFrameSync(store)
+                                ? "Map frame" : "Standard")
+        };
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.quick_render_content)
+                .setItems(labels, (dialog, which) -> {
+                    if (which == 0) showRendererChoices(anchor, true);
+                    else if (which == 1) showCompositorChoices(anchor, true);
+                    else if (which == 2) showSynchronizationChoices(anchor, true);
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void showRenderingMenu(View anchor) {
+        List<Integer> ids = new ArrayList<>();
+        List<CharSequence> labels = new ArrayList<>();
+        ids.add(23);
+        labels.add(getString(R.string.menu_fog_renderer)
+                + "\n" + FogRendererChoice.label(currentRendererChoice()));
+        ids.add(24);
+        labels.add(getString(R.string.menu_map_compositor)
+                + "\n" + (AutoBenchmarkRunner.textureView(store)
+                        ? "TextureView" : "GLSurfaceView"));
+        ids.add(25);
+        labels.add(getString(R.string.menu_fog_synchronization)
+                + "\n" + (AutoBenchmarkRunner.mapFrameSync(store)
+                        ? "Map frame" : "Standard"));
+        ids.add(26);
+        labels.add(getString(R.string.menu_quick_map_access)
+                + "\n" + QuickMapAccessMode.label(store.getQuickMapAccessMode()));
+        ids.add(14);
+        labels.add(getString(R.string.menu_performance_diagnostics));
+        ids.add(27);
+        labels.add("Automatic camera benchmark");
+        showMenuSection(R.string.menu_rendering_diagnostics, ids, labels, anchor);
+    }
+
+    private int currentRendererChoice() {
+        return AutoBenchmarkRunner.rendererChoice(store);
+    }
+
+    /** Radio choices replace ambiguous independent toggles. A selected item is a no-op. */
+    private void showRendererChoices(View anchor) {
+        showRendererChoices(anchor, false);
+    }
+
+    private void showRendererChoices(View anchor, boolean fromQuick) {
+        showRenderingChoices(R.string.menu_fog_renderer,
+                FogRendererChoice.LABELS,
+                currentRendererChoice(), anchor, selected -> {
+                    int old = currentRendererChoice();
+                    if (selected == old) return;
+                    boolean v2 = selected == 1;
+                    boolean v3 = selected == 2;
+                    boolean v4 = selected == 3;
+                    // Persist one of V1/V2/V3/V4 without touching any GPS/H3 data.
+                    store.setRendererV2Enabled(v2);
+                    store.setRendererV3Enabled(v3);
+                    store.setRendererV4Enabled(v4);
+                    // Disable old renderer before enabling the new renderer.
+                    fogOverlayView.setRendererV4(false);
+                    fogOverlayView.setRendererV3(false);
+                    fogOverlayView.setRendererV2(false);
+                    if (v2) fogOverlayView.setRendererV2(true);
+                    if (v3) fogOverlayView.setRendererV3(true);
+                    if (v4) fogOverlayView.setRendererV4(true);
+                    if (v3 || v4) {
+                        lastGpsCorridorLoadAt = 0;
+                        refreshGpsCorridors();
+                    }
+                    if (performanceDiagnostics != null) performanceDiagnostics.reset();
+                }, fromQuick);
+    }
+
+    private void showCompositorChoices(View anchor) {
+        showCompositorChoices(anchor, false);
+    }
+
+    private void showCompositorChoices(View anchor, boolean fromQuick) {
+        showRenderingChoices(R.string.menu_map_compositor,
+                new String[]{"GLSurfaceView — Default", "TextureView — Experimental"},
+                AutoBenchmarkRunner.textureView(store) ? 1 : 0,
+                anchor, selected -> {
+                    // Keep the existing stop-tracking guard, confirmation,
+                    // signing-neutral Activity recreate and data preservation.
+                    if ((selected == 1) != AutoBenchmarkRunner.textureView(store))
+                        showMapCompositorExperiment();
+                }, fromQuick);
+    }
+
+    private void showSynchronizationChoices(View anchor) {
+        showSynchronizationChoices(anchor, false);
+    }
+
+    private void showSynchronizationChoices(View anchor, boolean fromQuick) {
+        showRenderingChoices(R.string.menu_fog_synchronization,
+                new String[]{"Standard — Camera events", "Map frame — Experimental"},
+                AutoBenchmarkRunner.mapFrameSync(store) ? 1 : 0,
+                anchor, selected -> {
+                    if ((selected == 1) != AutoBenchmarkRunner.mapFrameSync(store))
+                        showFrameSyncExperiment();
+                }, fromQuick);
+    }
+
+    private void showRenderingChoices(int title, String[] labels,
+                                      int selected, View anchor,
+                                      java.util.function.IntConsumer onSelect) {
+        showRenderingChoices(title, labels, selected, anchor, onSelect, false);
+    }
+
+    private void showRenderingChoices(int title, String[] labels,
+                                      int selected, View anchor,
+                                      java.util.function.IntConsumer onSelect,
+                                      boolean fromQuick) {
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setSingleChoiceItems(labels, selected, (dialog, which) -> {
+                    dialog.dismiss();
+                    if (which != selected) onSelect.accept(which);
+                })
+                .setNegativeButton(R.string.menu_back,
+                        (dialog, which) -> {
+                            if (fromQuick) showQuickRenderingMenu(anchor);
+                            else showRenderingMenu(anchor);
+                        })
+                .show();
+    }
+
+    private void showAboutUpdatesMenu(View anchor) {
+        List<Integer> ids = new ArrayList<>();
+        List<CharSequence> labels = new ArrayList<>();
+        ids.add(12);
+        labels.add(getString(R.string.menu_version_changelog, installedVersion()));
+        ids.add(13);
+        labels.add(getString(R.string.menu_check_updates));
+        ids.add(4);
+        labels.add(getString(R.string.menu_source_code));
+        ids.add(5);
+        labels.add(getString(R.string.menu_privacy));
+        showMenuSection(R.string.menu_about_updates, ids, labels, anchor);
+    }
+
+    /** Native scrollable item dialog with Back returning to the main menu. */
+    private void showMenuSection(int title, List<Integer> ids,
+                                 List<CharSequence> labels, View anchor) {
+        CharSequence[] items = labels.toArray(new CharSequence[0]);
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setItems(items, (dialog, which) -> {
+                    if (which >= 0 && which < ids.size()) {
+                        int id = ids.get(which);
+                        if (id == 23) showRendererChoices(anchor);
+                        else if (id == 24) showCompositorChoices(anchor);
+                        else if (id == 25) showSynchronizationChoices(anchor);
+                        else if (id == 26) showQuickMapAccessChoices(anchor);
+                        else if (id == 27) benchmarkRunner.choosePlan(
+                                tracking || store.isTrackingActive());
+                        else handleDataMenuAction(id);
+                    }
+                })
+                .setNegativeButton(R.string.menu_back, (dialog, which) ->
+                        showDataMenu(anchor))
+                .show();
+    }
+
+    /** Shared handler retains the original action and safety semantics. */
+    private boolean handleDataMenuAction(int id) {
+            if (id == 11) {
                 startActivity(new Intent(this, HistoryActivity.class));
                 return true;
             }
-            if (item.getItemId() == 1) {
+            if (id == 1) {
                 if (tracking) {
                     Toast.makeText(
                             this,
@@ -977,7 +1544,7 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
                 }
                 return true;
             }
-            if (item.getItemId() == 2) {
+            if (id == 2) {
                 if (tracking) {
                     Toast.makeText(
                             this,
@@ -993,8 +1560,8 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
                 }
                 return true;
             }
-            if (item.getItemId() == 6) {
-                boolean enabled = !store.isFogEnabled();
+            if (id == 6) {
+                boolean enabled = !AutoBenchmarkRunner.fogEnabled(store);
                 store.setFogEnabled(enabled);
                 if (frameMetrics != null) frameMetrics.setFogEnabled(enabled);
                 if (performanceDiagnostics != null) {
@@ -1008,7 +1575,7 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
                 scheduleViewportOverlay();
                 return true;
             }
-            if (item.getItemId() == 7) {
+            if (id == 7) {
                 boolean enabled = !store.isDiscoveriesEnabled();
                 store.setDiscoveriesEnabled(enabled);
                 if (enabled) {
@@ -1018,7 +1585,7 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
                 }
                 return true;
             }
-            if (item.getItemId() == 8) {
+            if (id == 8) {
                 boolean useOffline = !store.isOfflineMapEnabled();
                 if (useOffline && !OfflineMapStore.hasValidMap(this)) {
                     offlineMapLauncher.launch(new String[]{
@@ -1040,7 +1607,7 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
                 ).show();
                 return true;
             }
-            if (item.getItemId() == 9) {
+            if (id == 9) {
                 offlineMapLauncher.launch(new String[]{
                         "application/vnd.pmtiles",
                         "application/octet-stream",
@@ -1048,24 +1615,24 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
                 });
                 return true;
             }
-            if (item.getItemId() == 10) {
+            if (id == 10) {
                 removeOfflineMap();
                 return true;
             }
-            if (item.getItemId() == 3) {
+            if (id == 3) {
                 requestCurrentLocation(true);
                 return true;
             }
-            if (item.getItemId() == 12) {
+            if (id == 12) {
                 showVersionAndChangelog();
                 return true;
             }
-            if (item.getItemId() == 13) {
+            if (id == 13) {
                 appUpdates.check(true);
                 return true;
             }
-            if (item.getItemId() == 15 && performanceDiagnostics != null) {
-                boolean next = !store.isRendererV2Enabled();
+            if (id == 15 && performanceDiagnostics != null) {
+                boolean next = AutoBenchmarkRunner.rendererChoice(store) != 1;
                 store.setRendererV2Enabled(next);
                 fogOverlayView.setRendererV2(next);
                 if (next) {
@@ -1081,8 +1648,8 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
                         Toast.LENGTH_SHORT).show();
                 return true;
             }
-            if (item.getItemId() == 16 && performanceDiagnostics != null) {
-                boolean next = !store.isRendererV3Enabled();
+            if (id == 16 && performanceDiagnostics != null) {
+                boolean next = AutoBenchmarkRunner.rendererChoice(store) != 2;
                 store.setRendererV3Enabled(next);
                 if (next) {
                     store.setRendererV2Enabled(false);
@@ -1098,8 +1665,8 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
                                 : "Renderer V1 restored", Toast.LENGTH_SHORT).show();
                 return true;
             }
-            if (item.getItemId() == 17 && performanceDiagnostics != null) {
-                boolean next = !store.isRendererV4Enabled();
+            if (id == 17 && performanceDiagnostics != null) {
+                boolean next = AutoBenchmarkRunner.rendererChoice(store) != 3;
                 store.setRendererV4Enabled(next);
                 if (next) {
                     store.setRendererV2Enabled(false);
@@ -1115,22 +1682,27 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
                                 : "Renderer V1 restored", Toast.LENGTH_SHORT).show();
                 return true;
             }
-            if (item.getItemId() == 14) {
+            if (id == 14) {
                 showPerformanceDiagnostics();
                 return true;
             }
-            if (item.getItemId() == 4) {
+            if (id == 18 && performanceDiagnostics != null) {
+                showMapCompositorExperiment();
+                return true;
+            }
+            if (id == 19 && performanceDiagnostics != null) {
+                showFrameSyncExperiment();
+                return true;
+            }
+            if (id == 4) {
                 openUrl(SOURCE_URL);
                 return true;
             }
-            if (item.getItemId() == 5) {
+            if (id == 5) {
                 openUrl(PRIVACY_URL);
                 return true;
             }
             return false;
-        });
-
-        popup.show();
     }
 
     private void importOfflineMap(@NonNull Uri uri) {
@@ -1392,7 +1964,7 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
     /** Background route snapshot. The persisted H3 and GPS rows are untouched. */
     private void refreshGpsCorridors() {
         if (dataExecutor == null || repository == null || fogOverlayView == null
-                || (!store.isRendererV3Enabled() && !store.isRendererV4Enabled())) return;
+                || (AutoBenchmarkRunner.rendererChoice(store) != 2 && AutoBenchmarkRunner.rendererChoice(store) != 3)) return;
         long now = android.os.SystemClock.uptimeMillis();
         if (now - lastGpsCorridorLoadAt < 15_000L) return;
         lastGpsCorridorLoadAt = now;
@@ -1402,8 +1974,8 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
                 FogGpsCorridors snapshot = FogGpsCorridors.from(repository.loadGpsPoints());
                 runOnUiThread(() -> {
                     if (!isDestroyed() && generation == gpsCorridorGeneration.get()
-                            && (store.isRendererV3Enabled()
-                                    || store.isRendererV4Enabled())) {
+                            && (AutoBenchmarkRunner.rendererChoice(store) == 2
+                                    || AutoBenchmarkRunner.rendererChoice(store) == 3)) {
                         fogOverlayView.setGpsCorridors(snapshot);
                     }
                 });
@@ -1594,8 +2166,60 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
         }
     }
 
-    private void showPerformanceDiagnostics() {
-        if (performanceDiagnostics == null) return;
+    private void showFrameSyncExperiment() {
+        boolean next = !AutoBenchmarkRunner.mapFrameSync(store);
+        new AlertDialog.Builder(this)
+                .setTitle("Experimental fog frame synchronization")
+                .setMessage(next
+                        ? "Schedule fog redraw after MapLibre rendered-frame callbacks? "
+                                + "This may reduce visible map/fog offset, or increase "
+                                + "lag. An 80ms fallback prevents a frozen overlay. "
+                                + "Existing coverage and GPS history do not change."
+                        : "Restore standard camera-driven fog redraw? "
+                                + "No restart or exploration-data change is needed.")
+                .setPositiveButton("Switch", (dialog, which) -> {
+                    cancelMapFrameFallback();
+                    store.setFogMapFrameSyncEnabled(next);
+                    fogOverlayView.setMapFrameSyncEnabled(next);
+                    if (performanceDiagnostics != null) performanceDiagnostics.reset();
+                    fogOverlayView.requestTilesNow();
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void showMapCompositorExperiment() {
+        if (tracking) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Map compositor experiment")
+                    .setMessage("Stop Exploration before restarting the map renderer. "
+                            + "Tracking and exploration history will not be changed.")
+                    .setPositiveButton(android.R.string.ok, null)
+                    .show();
+            return;
+        }
+        boolean next = !AutoBenchmarkRunner.textureView(store);
+        new AlertDialog.Builder(this)
+                .setTitle("Experimental map synchronization")
+                .setMessage(next
+                        ? "Try MapLibre TextureView instead of SurfaceView? "
+                                + "This may reduce visible map/fog phase lag, "
+                                + "but can LOWER FPS and increase battery usage. "
+                                + "Only the map screen restarts; routes and H3 "
+                                + "history stay unchanged. Switch back here if worse."
+                        : "Restore the faster default SurfaceView compositor? "
+                                + "Only the map screen restarts. "
+                                + "Exploration history stays unchanged.")
+                .setPositiveButton("Switch and restart", (dialog, which) -> {
+                    store.setTextureMapTestEnabled(next);
+                    recreate();
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private String buildPerformanceReport() {
+        if (performanceDiagnostics == null) return "";
         StringBuilder report = new StringBuilder();
         report.append("App: ").append(installedVersion()).append('\n');
         report.append("Device: ").append(Build.MANUFACTURER)
@@ -1604,10 +2228,19 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
         report.append("Offline map: ").append(store.isOfflineMapEnabled())
                 .append("; discoveries: ").append(store.isDiscoveriesEnabled())
                 .append("; tracking: ").append(tracking).append('\n');
+        report.append("Fog synchronization: ")
+                .append(AutoBenchmarkRunner.mapFrameSync(store)
+                        ? "MapLibre frame (experimental)" : "Standard camera events")
+                .append('\n');
+        report.append("Map compositor: ")
+                .append(mapView != null
+                        && mapView.getRenderView() instanceof android.view.TextureView
+                        ? "TextureView (experimental)" : "GLSurfaceView (default)")
+                .append('\n');
         report.append("Fog renderer: ")
-                .append(store.isRendererV4Enabled() ? "V4 organic contour"
-                        : store.isRendererV3Enabled() ? "V3 GPS corridors"
-                        : store.isRendererV2Enabled() ? "V2 SDF prototype" : "V1 legacy")
+                .append(AutoBenchmarkRunner.rendererChoice(store) == 3 ? "V4 organic contour"
+                        : AutoBenchmarkRunner.rendererChoice(store) == 2 ? "V3 GPS corridors"
+                        : AutoBenchmarkRunner.rendererChoice(store) == 1 ? "V2 SDF prototype" : "V1 legacy")
                 .append('\n');
         report.append("Map zoom: ");
         if (map != null && map.getCameraPosition() != null) {
@@ -1616,7 +2249,12 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
             report.append("not ready");
         }
         report.append("\n\n").append(performanceDiagnostics.report());
-        String content = report.toString();
+        return report.toString();
+    }
+
+    private void showPerformanceDiagnostics() {
+        if (performanceDiagnostics == null) return;
+        String content = buildPerformanceReport();
 
         TextView notes = new TextView(this);
         notes.setText(content);
@@ -1629,20 +2267,38 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
         new AlertDialog.Builder(this)
                 .setTitle(R.string.menu_performance_diagnostics)
                 .setView(scroll)
-                .setPositiveButton(R.string.diagnostics_share, (dialog, which) -> {
-                    Intent send = new Intent(Intent.ACTION_SEND);
-                    send.setType("text/plain");
-                    send.putExtra(Intent.EXTRA_TEXT, content);
-                    startActivity(Intent.createChooser(send,
-                            getString(R.string.diagnostics_share)));
-                })
-                .setNeutralButton(R.string.diagnostics_reset, (dialog, which) -> {
-                    performanceDiagnostics.reset();
-                    Toast.makeText(this, R.string.diagnostics_reset_done,
-                            Toast.LENGTH_LONG).show();
-                })
+                .setPositiveButton(R.string.diagnostics_share,
+                        (dialog, which) -> sharePerformanceDiagnostics(content))
+                .setNeutralButton(R.string.diagnostics_reset,
+                        (dialog, which) -> resetPerformanceDiagnostics())
                 .setNegativeButton(android.R.string.cancel, null)
                 .show();
+    }
+
+    private void sharePerformanceDiagnostics(String content) {
+        if (AutoBenchmarkRunner.isRunning()) {
+            Toast.makeText(this, "Benchmark running: use main menu to stop",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (performanceDiagnostics == null) return;
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("text/plain");
+        send.putExtra(Intent.EXTRA_TEXT, content);
+        startActivity(Intent.createChooser(send,
+                getString(R.string.diagnostics_share)));
+    }
+
+    private void resetPerformanceDiagnostics() {
+        if (AutoBenchmarkRunner.isRunning()) {
+            Toast.makeText(this, "Diagnostics reset automatically during benchmark",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (performanceDiagnostics == null) return;
+        // Keep GPS/Room/H3 coverage, fog caches and renderer settings intact.
+        performanceDiagnostics.reset();
+        Toast.makeText(this, R.string.diagnostics_reset_done, Toast.LENGTH_SHORT).show();
     }
 
     private void showVersionAndChangelog() {
@@ -1707,6 +2363,7 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
     private boolean onMapClickForDiscovery(
             @NonNull org.maplibre.android.geometry.LatLng point
     ) {
+        if (AutoBenchmarkRunner.isRunning()) return false;
         if (map == null || map.getStyle() == null) return false;
 
         PointF screenPoint = map.getProjection().toScreenLocation(point);
@@ -1783,7 +2440,7 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
     }
 
     private void zoomMap(boolean zoomIn) {
-        if (map == null) return;
+        if (AutoBenchmarkRunner.isRunning() || map == null) return;
         map.animateCamera(
                 zoomIn
                         ? org.maplibre.android.camera.CameraUpdateFactory.zoomIn()
@@ -1805,6 +2462,7 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
     }
 
     private void centerOnCurrentLocation(boolean zoomIn) {
+        if (AutoBenchmarkRunner.isRunning()) return;
         if (!hasLocation) {
             gpsText.setText(R.string.location_not_determined);
             return;
@@ -1903,7 +2561,9 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
     @Override
     protected void onResume() {
         super.onResume();
+        mapLifecycleResumed = true;
         mapView.onResume();
+        if (benchmarkRunner != null) benchmarkRunner.onResume();
         // A live Activity can survive onLowMemory without detaching the
         // fog view. Restart geographic tile demand even if the camera
         // never moves after the user returns to the app.
@@ -1921,6 +2581,11 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
 
     @Override
     protected void onPause() {
+        if (benchmarkRunner != null) benchmarkRunner.onPause();
+        mapLifecycleResumed = false;
+        cancelMapFrameFallback();
+        frameStartTimes.clear();
+        if (appUpdates != null) appUpdates.onPause();
         mapView.onPause();
         super.onPause();
     }
@@ -1948,6 +2613,12 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
 
     @Override
     protected void onDestroy() {
+        cancelMapFrameFallback();
+        if (mapView != null) {
+            mapView.removeOnDidFinishRenderingFrameListener(mapFrameListener);
+            mapView.removeOnWillStartRenderingFrameListener(mapFrameStartListener);
+        }
+        frameStartTimes.clear();
         if (frameMetrics != null) frameMetrics.stop();
         if (appUpdates != null) appUpdates.close();
         mapView.onDestroy();

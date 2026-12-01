@@ -91,9 +91,21 @@ public final class FogOverlayView extends View {
     private volatile boolean rendererV2;
     private volatile boolean rendererV3;
     private volatile boolean rendererV4;
+    // UI-thread-only experiment; keeps rendering geometry and tile cache intact.
+    private boolean mapFrameSyncEnabled;
+    // Benchmark-only, process-local A/B switch; normal behavior remains ON.
+    private boolean eagerPruningEnabled = true;
+    // Experimental scheduling policy: visible tile needs before halo prefetch.
+    private boolean deferPrefetchWhileVisibleMissing = true;
+    private boolean deferredPrefetchAwaitingVisible;
+    // Coalesce finished-tile redraws at the next VSYNC; transient A/B switch.
+    private boolean coalesceTileFinishRedraw = true;
+    private long lastMapFrameCallbackAtNanos = -1L;
     private volatile FogGpsCorridors gpsCorridors = FogGpsCorridors.empty();
     private volatile int coverageEpoch = 1;
     private volatile Set<FogWorldTileScheme.Key> wanted = Collections.emptySet();
+    // Workers read an immutable snapshot; update it whenever the camera moves.
+    private volatile Set<FogWorldTileScheme.Key> visibleWanted = Collections.emptySet();
     private List<FogWorldTileScheme.Key> visible = Collections.emptyList();
     private volatile float latestRasterDemand = 1.0f;
     private int requestedZoom = -1;
@@ -197,6 +209,42 @@ public final class FogOverlayView extends View {
         markerOutline.setColor(Color.WHITE);
         markerOutline.setStyle(Paint.Style.STROKE);
         markerOutline.setStrokeWidth(2f * density);
+    }
+
+    /** Temporary benchmarking option. Does not touch GPS history, cache format or preferences. */
+    public void setEagerPruningEnabled(boolean enabled) {
+        eagerPruningEnabled = enabled;
+    }
+
+    /** Session-only switch for controlled priority A/B; never persisted. */
+    public void setDeferPrefetchWhileVisibleMissing(boolean enabled) {
+        deferPrefetchWhileVisibleMissing = enabled;
+        deferredPrefetchAwaitingVisible = false;
+    }
+
+    /** Benchmark-only switch: keep exact fog geometry and tile policy intact. */
+    public void setCoalesceTileFinishRedraw(boolean enabled) {
+        coalesceTileFinishRedraw = enabled;
+    }
+
+    /** A/B comparison against standard camera-driven fog invalidation. */
+    public void setMapFrameSyncEnabled(boolean enabled) {
+        mapFrameSyncEnabled = enabled;
+        lastMapFrameCallbackAtNanos = -1L;
+        invalidate(); // Apply the mode toggle immediately.
+    }
+
+    /**
+     * Callback is observed on the Activity UI thread. It is NOT an indication
+     * that the GL content reached the physical display.
+     */
+    public void onMapFrameCallback(long callbackAtNs, boolean redraw) {
+        // Record only the frame callback that actually schedules this View.
+        // Other callbacks may arrive before a tile or POI-driven draw.
+        if (redraw && mapFrameSyncEnabled) {
+            lastMapFrameCallbackAtNanos = callbackAtNs;
+            invalidate();
+        }
     }
 
     public void attachMap(@NonNull MapLibreMap attachedMap) {
@@ -366,7 +414,7 @@ public final class FogOverlayView extends View {
         if (!forced && now - lastDemandAt < DEMAND_INTERVAL_MS) return;
         lastDemandAt = now;
         long startedNanos = SystemClock.elapsedRealtimeNanos();
-        int hits = 0, misses = 0, queued = 0;
+        int hits = 0, misses = 0, queued = 0, pruned = 0, deferred = 0;
         try {
             org.maplibre.android.camera.CameraPosition camera = map.getCameraPosition();
             if (camera == null) return;
@@ -403,6 +451,16 @@ public final class FogOverlayView extends View {
                 prioritized.add(key);
             }
             wanted = Collections.unmodifiableSet(new HashSet<>(prioritized));
+            visibleWanted = Collections.unmodifiableSet(new HashSet<>(newVisible));
+            // Camera movement can obsolete dozens of pending prefetch jobs.
+            // Prune on the UI producer BEFORE enqueueing the new viewport.
+            // Release pending only after queue.remove() succeeds, so a job
+            // already running on the worker keeps ownership until finishTile.
+            if (eagerPruningEnabled) {
+                pruned = FogTileQueuePriority.pruneObsolete(
+                        jobs, wanted, candidate -> candidate.key,
+                        candidate -> pending.remove(candidate.key));
+            }
 
             // Protect both the new visible set and the old visible zoom
             // during a transition. Halo tiles may be evicted first.
@@ -444,33 +502,48 @@ public final class FogOverlayView extends View {
             if (cache.size() > MAX_CACHE || cacheBytes > MAX_CACHE_BYTES) {
                 trimCacheToBudget();
             }
+            boolean missingVisible = false;
             for (FogWorldTileScheme.Key key : prioritized) {
                 Tile current = cache.get(key);
                 if (current == null) misses++; else hits++;
-                // Zooming back into a normal-size viewport can restore a
-                // higher raster budget after visible mipmaps were coarsened.
-                // Rebuild such cells asynchronously; retain the old tile
-                // until the sharper replacement is ready.
+                // Rebuild tiles whose resident mipmap is below current demand.
                 boolean undersampled = current != null
                         && current.mipmaps.length > 0
                         && FogWorldTileScheme.needsSharperRaster(
                                 current.effectiveScale(), rasterScale);
-                if ((current == null || current.epoch != epoch || undersampled)
-                        && pending.add(key)) {
+                boolean needsTile = current == null || current.epoch != epoch
+                        || undersampled;
+                // The LinkedHashSet is ordered visible-first. Once a visible
+                // key is missing, defer NEW prefetch jobs until it is ready.
+                if (visibleWanted.contains(key) && needsTile) missingVisible = true;
+                if (FogTileQueuePriority.deferPrefetch(
+                        deferPrefetchWhileVisibleMissing, missingVisible,
+                        visibleWanted.contains(key))) {
+                    if (needsTile && !pending.contains(key)) deferred++;
+                    continue;
+                }
+                if (needsTile && pending.add(key)) {
                     jobs.add(new TileJob(key, epoch, rasterScale));
                     queued++;
                 }
             }
+            deferredPrefetchAwaitingVisible = deferred > 0;
             startWorker();
-            invalidate();
+            // In sync mode, camera movement requests geometry but map frame
+            // events schedule drawing; tile completions can still invalidate.
+            if (!mapFrameSyncEnabled) invalidate();
         } catch (RuntimeException ignored) {
             // Unprojectable poles/dateline or an incomplete style: fail dark.
         } finally {
             FogPerformanceDiagnostics current = diagnostics;
-            if (current != null) current.recordDemand(
-                    SystemClock.elapsedRealtimeNanos() - startedNanos,
-                    hits, misses, queued, visible.size(), pending.size(),
-                    cache.size(), cacheBytes);
+            if (current != null) {
+                current.recordDemand(
+                        SystemClock.elapsedRealtimeNanos() - startedNanos,
+                        hits, misses, queued, visible.size(), pending.size(),
+                        cache.size(), cacheBytes);
+                current.recordQueueMaintenance(pruned, jobs.size());
+                current.recordPrefetchDeferral(deferred);
+            }
         }
     }
 
@@ -486,8 +559,12 @@ public final class FogOverlayView extends View {
     private void drainJobs() {
         try {
             TileJob job;
+            // Foreground geography must not sit behind an obsolete prefetch FIFO.
+            // The underlying queue remains concurrent; stale work is still
+            // rejected by cancelled() after selection.
             while (!Thread.currentThread().isInterrupted()
-                    && (job = jobs.poll()) != null) {
+                    && (job = FogTileQueuePriority.pollVisibleFirst(
+                            jobs, visibleWanted, candidate -> candidate.key)) != null) {
                 final TileJob work = job;
                 Tile tile = null;
                 long buildStartedNanos = SystemClock.elapsedRealtimeNanos();
@@ -499,10 +576,16 @@ public final class FogOverlayView extends View {
                     }
                 }
                 FogPerformanceDiagnostics metrics = diagnostics;
-                if (metrics != null) metrics.recordTileBuild(
-                        Math.max(0L, buildStartedNanos - work.enqueuedAtNanos),
-                        SystemClock.elapsedRealtimeNanos() - buildStartedNanos,
-                        tile != null && !work.wasCancelled);
+                if (metrics != null) {
+                    int outcome = work.wasCancelled
+                            ? FogPerformanceDiagnostics.BUILD_CANCELLED
+                            : tile == null ? FogPerformanceDiagnostics.BUILD_NO_RESULT
+                            : FogPerformanceDiagnostics.BUILD_SUCCESS;
+                    metrics.recordTileBuild(
+                            Math.max(0L, buildStartedNanos - work.enqueuedAtNanos),
+                            SystemClock.elapsedRealtimeNanos() - buildStartedNanos,
+                            outcome);
+                }
                 Tile result = tile;
                 // A detached view can reject posts; do not leak the
                 // finished bitmap when no UI consumer will receive it.
@@ -648,7 +731,29 @@ public final class FogOverlayView extends View {
             jobs.add(new TileJob(job.key, job.epoch, desired));
             startWorker();
         }
-        invalidate();
+        // One invalidation per worker completion need not force a separate UI
+        // redraw. Android schedules one frame-aligned redraw for all tile
+        // completions in the same VSYNC interval. Pixel A/B measures impact.
+        if (coalesceTileFinishRedraw) postInvalidateOnAnimation();
+        else invalidate();
+        // The last required on-screen tile just finished. Release deferred
+        // halo requests once rather than waiting for another camera gesture.
+        if (deferPrefetchWhileVisibleMissing && deferredPrefetchAwaitingVisible
+                && visibleWanted.contains(job.key)) {
+            boolean visibleReady = true;
+            for (FogWorldTileScheme.Key key : visibleWanted) {
+                Tile resident = cache.get(key);
+                if (resident == null || resident.epoch != coverageEpoch
+                        || pending.contains(key)) {
+                    visibleReady = false;
+                    break;
+                }
+            }
+            if (visibleReady) {
+                deferredPrefetchAwaitingVisible = false;
+                requestTiles(true);
+            }
+        }
     }
 
     private void coarsenCachedTilesTo(float targetScale) {
@@ -701,6 +806,13 @@ public final class FogOverlayView extends View {
 
     @Override protected void onDraw(@NonNull Canvas canvas) {
         long drawStartedNanos = SystemClock.elapsedRealtimeNanos();
+        long callbackAt = lastMapFrameCallbackAtNanos;
+        lastMapFrameCallbackAtNanos = -1L;
+        FogPerformanceDiagnostics frameMetrics = diagnostics;
+        if (frameMetrics != null && callbackAt > 0L
+                && drawStartedNanos >= callbackAt) {
+            frameMetrics.recordMapFrameToFogDraw(drawStartedNanos - callbackAt);
+        }
         Trace.beginSection("RoamGlyph.fogDraw");
         try {
             super.onDraw(canvas);

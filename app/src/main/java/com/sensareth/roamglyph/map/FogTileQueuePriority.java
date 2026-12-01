@@ -38,7 +38,7 @@ final class FogTileQueuePriority {
         return count;
     }
 
-    /** Only defer halo requests while a screen-visible tile needs a build. */
+    /** Never withhold on-screen work to generate off-screen halo tiles. */
     static boolean deferPrefetch(boolean enabled, boolean visibleMissing,
                                  boolean isVisible) {
         return enabled && visibleMissing && !isVisible;
