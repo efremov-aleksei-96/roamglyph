@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 
 /**
  * Opt-in on-device benchmark. It moves only the MapLibre CAMERA, not the GPS.
@@ -34,7 +35,7 @@ import java.util.UUID;
 public final class AutoBenchmarkRunner {
     private static final long WARMUP_MS = 6000L;
     private static final double METERS_PER_LAT_DEGREE = 111_320.0;
-    private static Session session;
+    private static volatile Session session;
     private static Finished finished;
 
     private static final class Session {
@@ -216,17 +217,17 @@ public final class AutoBenchmarkRunner {
         scheduled.clear();
     }
 
-    public void choosePlan(boolean tracking) {
+    public void choosePlan(BooleanSupplier unavailable) {
         if (session != null) { showStopDialog(); return; }
         if (metrics == null || map == null || map.getStyle() == null
                 || map.getCameraPosition() == null) {
             Toast.makeText(activity, "Map diagnostics not ready", Toast.LENGTH_SHORT).show();
             return;
         }
-        if (tracking) {
+        if (unavailable.getAsBoolean()) {
             new AlertDialog.Builder(activity)
-                    .setTitle("Stop Exploration first")
-                    .setMessage("The automatic camera test requires paused tracking.")
+                    .setTitle("Map must be idle")
+                    .setMessage("Pause tracking and finish offline map changes before benchmarking.")
                     .setPositiveButton(android.R.string.ok, null).show();
             return;
         }
@@ -242,6 +243,10 @@ public final class AutoBenchmarkRunner {
                         "Visible-first A/B: V4 GL, prefetch OFF/ON",
                         "Tile redraw A/B: V4 GL, immediate/vsync"},
                         (dialog, selected) -> {
+                            if (session != null || unavailable.getAsBoolean()) {
+                                Toast.makeText(activity, "Map must be idle", Toast.LENGTH_SHORT).show();
+                                return;
+                            }
                             CameraPosition original = map.getCameraPosition();
                             if (original == null || original.target == null) return;
                             double lat = original.target.getLatitude();

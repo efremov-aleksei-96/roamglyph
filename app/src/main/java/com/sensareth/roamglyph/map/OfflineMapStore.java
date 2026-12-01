@@ -31,6 +31,32 @@ public final class OfflineMapStore {
     private OfflineMapStore() {
     }
 
+    /** Process-local admission and completion revision for map file mutations. */
+    public static final class MutationGate {
+        private boolean busy;
+        private long revision;
+
+        public synchronized boolean tryBegin() {
+            if (busy) return false;
+            busy = true;
+            return true;
+        }
+
+        public synchronized boolean isBusy() {
+            return busy;
+        }
+
+        public synchronized long revision() {
+            return revision;
+        }
+
+        public synchronized void finish(boolean changed) {
+            if (!busy) throw new IllegalStateException("No map mutation");
+            if (changed) revision++;
+            busy = false;
+        }
+    }
+
     @NonNull
     public static File mapFile(@NonNull Context context) {
         return new File(new File(context.getFilesDir(), DIRECTORY_NAME), FILE_NAME);

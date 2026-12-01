@@ -157,4 +157,25 @@ public class OfflineMapStoreTest {
         }
         return file;
     }
+
+    @Test public void mapMutationAdmissionAndRevisionSurviveOverlappingRequests() {
+        OfflineMapStore.MutationGate gate = new OfflineMapStore.MutationGate();
+        org.junit.Assert.assertTrue(gate.tryBegin());
+        org.junit.Assert.assertTrue(gate.isBusy());
+        org.junit.Assert.assertFalse(gate.tryBegin());
+        org.junit.Assert.assertEquals(0L, gate.revision());
+        gate.finish(true);
+        org.junit.Assert.assertFalse(gate.isBusy());
+        org.junit.Assert.assertEquals(1L, gate.revision());
+
+        org.junit.Assert.assertTrue(gate.tryBegin());
+        gate.finish(false); // Invalid import leaves the previous map in place.
+        org.junit.Assert.assertEquals(1L, gate.revision());
+        org.junit.Assert.assertFalse(gate.isBusy());
+        assertThrows(IllegalStateException.class, () -> gate.finish(true));
+        org.junit.Assert.assertTrue(gate.tryBegin());
+        gate.finish(true);
+        org.junit.Assert.assertEquals(2L, gate.revision());
+    }
+
 }

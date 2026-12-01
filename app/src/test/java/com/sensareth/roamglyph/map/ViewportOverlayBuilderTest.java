@@ -104,4 +104,35 @@ public class ViewportOverlayBuilderTest {
                 Collections.singletonList(new LatLng(0, 44)))));
     }
 
+
+    @Test public void geographicQueryCoversProjectedRasterHaloAtHighLatitude() {
+        int z = 17, halo = 350;
+        FogWorldTileScheme.Key key = FogWorldTileScheme.projectionAnchor(80, 0, z);
+        double[] bounds = ViewportOverlayBuilder.paddedBounds(
+                FogWorldTileScheme.north(key), FogWorldTileScheme.east(key),
+                FogWorldTileScheme.south(key), FogWorldTileScheme.west(key), z, halo);
+        assertTrue(FogWorldTileScheme.localX(bounds[3], key) <= -halo + 0.01);
+        assertTrue(FogWorldTileScheme.localX(bounds[1], key)
+                >= FogWorldTileScheme.TILE_PX + halo - 0.01);
+        assertTrue(FogWorldTileScheme.localY(bounds[0], key) <= -halo + 0.01);
+        assertTrue(FogWorldTileScheme.localY(bounds[2], key)
+                >= FogWorldTileScheme.TILE_PX + halo - 0.01);
+    }
+
+    @Test public void highLatitudeCellCenterMarginIncludesIntersectingCell() throws Exception {
+        H3Core h3 = H3Core.newInstance();
+        String cell = h3.latLngToCellAddress(84, 0, 13);
+        LatLng center = h3.cellToLatLng(cell);
+        double east = center.lng;
+        for (LatLng vertex : h3.cellToBoundary(cell)) east = Math.max(east, vertex.lng);
+        assertTrue("Negative control: angular cell width exceeds old margin",
+                east - center.lng > 0.00013);
+        double west = center.lng + (east - center.lng + 0.00013) / 2;
+        ExplorationCoverageIndex index = new ExplorationCoverageIndex();
+        index.replaceAll(Collections.singleton(cell));
+        assertEquals(Collections.singleton(cell),
+                index.cellsInBounds(h3, 13, center.lat + 0.001, east,
+                        center.lat - 0.001, west, 100));
+    }
+
 }

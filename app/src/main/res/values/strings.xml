@@ -78,6 +78,8 @@
     <string name="offline_map_enabled">Using local PMTiles map</string>
     <string name="offline_map_online">Using online OpenFreeMap</string>
     <string name="offline_map_removed">Local PMTiles removed</string>
+    <string name="offline_map_remove_failed">Could not remove the local map file</string>
+    <string name="offline_map_busy">Finish the current map operation or benchmark first</string>
     <string name="discovery_hint_title">Undiscovered place</string>
     <string name="discovery_hint_message">Explore this area to reveal the place.</string>
     <string name="discovery_opened_label">Discovered</string>

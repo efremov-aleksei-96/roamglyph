@@ -126,4 +126,52 @@ public class FogSilhouetteFieldTest {
                 tip < core / 3);
         assertTrue("Broad explored area must stay clear", core >= 210);
     }
+
+    private static int[] renderStripCrop(int pad, int blur, int feather,
+                                         int left, int right, boolean transpose) {
+        int length = 128 + 2 * pad;
+        int shortSide = 7 + 2 * pad;
+        int width = transpose ? shortSide : length;
+        int height = transpose ? length : shortSide;
+        int[] image = blank(width, height);
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                int position = (transpose ? y : x) - pad;
+                if (position >= left && position < right) image[y * width + x] = 0xFFFFFFFF;
+            }
+        }
+        FogSilhouetteField.renderInPlace(image, width, height, blur, feather);
+        int[] crop = new int[128 * 7];
+        for (int y = 0; y < 7; y++) {
+            for (int x = 0; x < 128; x++) {
+                crop[y * 128 + x] = transpose
+                        ? alpha(image, width, pad + y, pad + x)
+                        : alpha(image, width, pad + x, pad + y);
+            }
+        }
+        return crop;
+    }
+
+    @Test public void refinedHaloMatchesReferenceCropAndRejectsOldPadding() {
+        int blur = 30, feather = 50;
+        int legacy = Math.max(2 * blur + 3, feather + 3);
+        int fixed = FogSilhouetteField.requiredPadding(blur, feather);
+        assertEquals(63, legacy);
+        assertEquals(79, fixed);
+        for (boolean transpose : new boolean[]{false, true}) {
+            int[] reference = renderStripCrop(200, blur, feather, -67, 5, transpose);
+            int[] old = renderStripCrop(legacy, blur, feather, -67, 5, transpose);
+            int[] corrected = renderStripCrop(fixed, blur, feather, -67, 5, transpose);
+            assertTrue("Negative control must expose the old insufficient halo",
+                    !java.util.Arrays.equals(reference, old));
+            org.junit.Assert.assertArrayEquals(reference, corrected);
+        }
+    }
+
+    @Test public void rasterSourceHaloIncludesRefinementAtActualSamplingScale() {
+        assertEquals(84, FogRasterFeather.sourceHaloForTile(100f, 1f, 0.5f));
+        assertTrue(FogRasterFeather.sourceHaloForTile(100f, 1f, 0.5f)
+                > 2 * (Math.max(2 * 15 + 3, 21 + 3)));
+    }
+
 }

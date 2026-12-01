@@ -95,39 +95,9 @@ final class FogRasterFeather {
             throw new IllegalArgumentException("Invalid fog sampling scale");
         }
 
-        double scale = Math.min(Math.min(MAX_SUPERSAMPLE, maxScale),
-                Math.sqrt((double) MAX_RASTER_PIXELS
-                        / ((double) viewWidth * viewHeight)));
-        int width = 0, height = 0, blur = 0, feather = 0, pad = 0;
-        long area = Long.MAX_VALUE;
-
-        // Compute padding in RASTER pixels after scaling. Two full
-        // 2D box-filter passes have 2*r kernel support in each direction.
-        // The gradient/distance raster also needs real H3 input outside
-        // the screen. Decrease render scale until all padded pixels fit.
-        for (int pass = 0; pass < 40; pass++) {
-            width = Math.max(1, (int) Math.floor(viewWidth * scale));
-            height = Math.max(1, (int) Math.floor(viewHeight * scale));
-            float effective = (float) width / viewWidth;
-            blur = Math.max(1, Math.min(64,
-                    Math.round(Math.max(1f / effective,
-                            Math.min(30f * density, cellDiameterPx * 0.78f))
-                            * effective)));
-            feather = Math.max(1, Math.min(80,
-                    Math.round(Math.max(1f / effective,
-                            Math.min(42f * density, cellDiameterPx * 1.7f))
-                            * effective)));
-            pad = Math.max(2 * blur + 3, feather + 3);
-            area = ((long) width + 2L * pad) * (height + 2L * pad);
-            if (area <= MAX_RASTER_PIXELS) break;
-            scale *= Math.max(0.15,
-                    Math.sqrt((double) MAX_RASTER_PIXELS / area) * 0.985);
-        }
-        if (area > MAX_RASTER_PIXELS) {
-            // This should never happen in a realistic viewport. Refuse
-            // oversized allocations and let the overlay fail dark.
-            throw new IllegalArgumentException("Padded fog buffer exceeds cap");
-        }
+        Layout layout = layout(viewWidth, viewHeight, cellDiameterPx, density, maxScale);
+        int width = layout.width, height = layout.height;
+        int blur = layout.blur, feather = layout.feather, pad = layout.pad;
 
         checkCancelled(cancelled);
         int workWidth = width + 2 * pad;
@@ -172,4 +142,62 @@ final class FogRasterFeather {
             work.recycle();
         }
     }
+
+    /** Use the same raster layout for the upstream geographic source query. */
+    static int sourceHaloForTile(float cellDiameterPx, float density, float maxScale) {
+        int size = FogWorldTileScheme.TILE_PX;
+        Layout result = layout(size, size, cellDiameterPx, density, maxScale);
+        return (int) Math.ceil(result.pad * (double) size / result.width) + 2;
+    }
+
+    private static final class Layout {
+        final int width, height, blur, feather, pad;
+        Layout(int width, int height, int blur, int feather, int pad) {
+            this.width = width;
+            this.height = height;
+            this.blur = blur;
+            this.feather = feather;
+            this.pad = pad;
+        }
+    }
+
+    private static Layout layout(int viewWidth, int viewHeight, float cellDiameterPx,
+                                 float density, float maxScale) {
+        double scale = Math.min(Math.min(MAX_SUPERSAMPLE, maxScale),
+                Math.sqrt((double) MAX_RASTER_PIXELS
+                        / ((double) viewWidth * viewHeight)));
+        int width = 0, height = 0, blur = 0, feather = 0, pad = 0;
+        long area = Long.MAX_VALUE;
+
+        // Compute padding in RASTER pixels after scaling. Two full
+        // 2D box-filter passes, distance fade and optional refinement
+        // need real H3 input outside the screen. Decrease render scale
+        // until all padded pixels fit.
+        for (int pass = 0; pass < 40; pass++) {
+            width = Math.max(1, (int) Math.floor(viewWidth * scale));
+            height = Math.max(1, (int) Math.floor(viewHeight * scale));
+            float effective = (float) width / viewWidth;
+            blur = Math.max(1, Math.min(64,
+                    Math.round(Math.max(1f / effective,
+                            Math.min(30f * density, cellDiameterPx * 0.78f))
+                            * effective)));
+            feather = Math.max(1, Math.min(80,
+                    Math.round(Math.max(1f / effective,
+                            Math.min(42f * density, cellDiameterPx * 1.7f))
+                            * effective)));
+            pad = FogSilhouetteField.requiredPadding(blur, feather);
+            area = ((long) width + 2L * pad) * (height + 2L * pad);
+            if (area <= MAX_RASTER_PIXELS) break;
+            scale *= Math.max(0.15,
+                    Math.sqrt((double) MAX_RASTER_PIXELS / area) * 0.985);
+        }
+        if (area > MAX_RASTER_PIXELS) {
+            // This should never happen in a realistic viewport. Refuse
+            // oversized allocations and let the overlay fail dark.
+            throw new IllegalArgumentException("Padded fog buffer exceeds cap");
+        }
+
+        return new Layout(width, height, blur, feather, pad);
+    }
+
 }

@@ -24,6 +24,10 @@ REQUIRED = {
     )
 }
 
+REQUIRED.add(("com.sensareth.roamglyph.map.OfflineMapStoreAndroidTest",
+              "invalidReplacementPreservesMapAndLocalDeletionNeedsNoNetwork"))
+
+
 REQUIRED_UNIT = {
     ("com.sensareth.roamglyph.data.BackupCellValidationTest", name)
     for name in (
@@ -90,6 +94,22 @@ REQUIRED_UNIT |= {
     ("com.sensareth.roamglyph.map.FogPerformanceDiagnosticsTest",
      "emptyTilesDoNotCountAsRasterizedWork"),
 }
+
+
+REQUIRED_UNIT |= {
+    ("com.sensareth.roamglyph.map.FogSilhouetteFieldTest",
+     "refinedHaloMatchesReferenceCropAndRejectsOldPadding"),
+    ("com.sensareth.roamglyph.map.FogSilhouetteFieldTest",
+     "rasterSourceHaloIncludesRefinementAtActualSamplingScale"),
+    ("com.sensareth.roamglyph.map.ViewportOverlayBuilderTest",
+     "geographicQueryCoversProjectedRasterHaloAtHighLatitude"),
+    ("com.sensareth.roamglyph.map.ViewportOverlayBuilderTest",
+     "highLatitudeCellCenterMarginIncludesIntersectingCell"),
+}
+
+
+REQUIRED_UNIT.add(("com.sensareth.roamglyph.map.OfflineMapStoreTest",
+                   "mapMutationAdmissionAndRevisionSurviveOverlappingRequests"))
 
 
 def require(condition, message):

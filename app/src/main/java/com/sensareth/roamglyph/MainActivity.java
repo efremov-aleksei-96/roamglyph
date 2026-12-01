@@ -101,6 +101,9 @@ import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -115,6 +118,13 @@ import static org.maplibre.android.style.layers.PropertyFactory.fillOutlineColor
 
 public class MainActivity extends AppCompatActivity implements OnMapReadyCallback {
     private static final int H3_RESOLUTION = 13;
+    private static final String ACTION_OFFLINE_MAP_CHANGED =
+            "com.sensareth.roamglyph.action.OFFLINE_MAP_CHANGED";
+    private static final OfflineMapStore.MutationGate MAP_MUTATION =
+            new OfflineMapStore.MutationGate();
+    // Keep user-requested file operations across Activity recreation.
+    private static final ExecutorService MAP_IO_EXECUTOR = new ThreadPoolExecutor(
+            0, 1, 30L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
     private static final String MAP_STYLE_URI = "https://tiles.openfreemap.org/styles/liberty";
     private static final long CAMERA_ANIMATION_MS = 1200L;
     private static final String SOURCE_URL =
@@ -219,7 +229,7 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
     private ExplorationRepository repository;
     private ExecutorService dataExecutor;
     private ExecutorService overlayExecutor;
-    private ExecutorService mapIoExecutor;
+    private long appliedMapRevision = -1L;
     private H3Core h3;
     private LocationManager locationManager;
 
@@ -239,6 +249,10 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
     private final BroadcastReceiver trackingReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
+            if (ACTION_OFFLINE_MAP_CHANGED.equals(intent.getAction())) {
+                refreshOfflineMapIfChanged();
+                return;
+            }
             // A queued broadcast may describe a command that has already
             // been superseded. The service owns the current durable state.
             tracking = store.isTrackingActive();
@@ -378,7 +392,6 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
         repository = new ExplorationRepository(this);
         dataExecutor = Executors.newSingleThreadExecutor();
         overlayExecutor = Executors.newSingleThreadExecutor();
-        mapIoExecutor = Executors.newSingleThreadExecutor();
         locationManager = getSystemService(LocationManager.class);
         locationEnabled = isSystemLocationEnabled();
         tracking = store.isTrackingActive();
@@ -876,7 +889,8 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
     }
 
     private void loadActiveMapStyle() {
-        if (map == null) return;
+        if (map == null || isDestroyed()) return;
+        long revision = MAP_MUTATION.revision();
 
         Style.Builder builder;
         if (store.isOfflineMapEnabled()) {
@@ -901,6 +915,12 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
         }
 
         map.setStyle(builder, this::configureLoadedMapStyle);
+        appliedMapRevision = revision;
+    }
+
+    private void refreshOfflineMapIfChanged() {
+        if (!isDestroyed() && map != null
+                && appliedMapRevision != MAP_MUTATION.revision()) loadActiveMapStyle();
     }
 
     private void configureLoadedMapStyle(@NonNull Style style) {
@@ -1189,7 +1209,7 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
     }
 
     private void startTracking() {
-        if (tracking) return;
+        if (tracking || AutoBenchmarkRunner.isRunning()) return;
 
         if (requestTrackingStart(TrackingService.ACTION_START)) {
             tracking = true;
@@ -1539,7 +1559,9 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
                         else if (id == 25) showSynchronizationChoices(anchor);
                         else if (id == 26) showQuickMapAccessChoices(anchor);
                         else if (id == 27) benchmarkRunner.choosePlan(
-                                tracking || store.isTrackingActive());
+                                () -> tracking || store.isTrackingActive()
+                                        || MAP_MUTATION.isBusy()
+                                        || appliedMapRevision != MAP_MUTATION.revision());
                         else handleDataMenuAction(id);
                     }
                 })
@@ -1605,6 +1627,10 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
                 } else {
                     clearDiscoveryLayers();
                 }
+                return true;
+            }
+            if ((id == 8 || id == 9 || id == 10) && MAP_MUTATION.isBusy()) {
+                Toast.makeText(this, R.string.offline_map_busy, Toast.LENGTH_SHORT).show();
                 return true;
             }
             if (id == 8) {
@@ -1727,73 +1753,67 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
             return false;
     }
 
+    private boolean beginMapMutation() {
+        if (!AutoBenchmarkRunner.isRunning() && MAP_MUTATION.tryBegin()) return true;
+        Toast.makeText(this, R.string.offline_map_busy, Toast.LENGTH_SHORT).show();
+        return false;
+    }
+
+    private void completeMapMutation(Context app, boolean changed) {
+        MAP_MUTATION.finish(changed);
+        if (!changed) return;
+        app.sendBroadcast(new Intent(ACTION_OFFLINE_MAP_CHANGED)
+                .setPackage(app.getPackageName()));
+    }
+
     private void importOfflineMap(@NonNull Uri uri) {
-        if (mapIoExecutor == null) return;
+        if (!beginMapMutation()) return;
+        Context app = getApplicationContext();
+        Toast.makeText(this, R.string.offline_map_importing, Toast.LENGTH_LONG).show();
 
-        Toast.makeText(
-                this,
-                R.string.offline_map_importing,
-                Toast.LENGTH_LONG
-        ).show();
-
-        mapIoExecutor.execute(() -> {
+        MAP_IO_EXECUTOR.execute(() -> {
+            boolean changed = false;
             try {
-                long bytes = OfflineMapStore.importFromUri(this, uri);
+                long bytes = OfflineMapStore.importFromUri(app, uri);
+                changed = true;
                 store.setOfflineMapEnabled(true);
-
                 runOnUiThread(() -> {
                     if (isDestroyed()) return;
-                    loadActiveMapStyle();
-                    Toast.makeText(
-                            this,
-                            getString(
-                                    R.string.offline_map_import_success,
-                                    Formatter.formatFileSize(this, bytes)
-                            ),
-                            Toast.LENGTH_LONG
-                    ).show();
+                    Toast.makeText(this, getString(R.string.offline_map_import_success,
+                            Formatter.formatFileSize(this, bytes)), Toast.LENGTH_LONG).show();
                 });
             } catch (Exception error) {
                 runOnUiThread(() -> {
-                    if (isDestroyed()) return;
-                    Toast.makeText(
-                            this,
-                            R.string.offline_map_import_failed,
-                            Toast.LENGTH_LONG
-                    ).show();
+                    if (!isDestroyed()) Toast.makeText(this,
+                            R.string.offline_map_import_failed, Toast.LENGTH_LONG).show();
                 });
+            } finally {
+                completeMapMutation(app, changed);
             }
         });
     }
 
     private void removeOfflineMap() {
-        store.setOfflineMapEnabled(false);
-
-        if (map == null) {
-            if (mapIoExecutor != null) {
-                mapIoExecutor.execute(() -> OfflineMapStore.delete(this));
-            }
-            return;
-        }
-
-        map.setStyle(new Style.Builder().fromUri(MAP_STYLE_URI), style -> {
-            configureLoadedMapStyle(style);
-
-            if (mapIoExecutor != null) {
-                mapIoExecutor.execute(() -> {
-                    boolean removed = OfflineMapStore.delete(this);
-                    if (removed) {
-                        runOnUiThread(() -> {
-                            if (!isDestroyed()) {
-                                Toast.makeText(
-                                        this,
-                                        R.string.offline_map_removed,
-                                        Toast.LENGTH_SHORT
-                                ).show();
-                            }
-                        });
-                    }
+        if (!beginMapMutation()) return;
+        Context app = getApplicationContext();
+        MAP_IO_EXECUTOR.execute(() -> {
+            try {
+                store.setOfflineMapEnabled(false);
+                // Local deletion must not depend on the online style loading.
+                boolean removed = OfflineMapStore.delete(app);
+                runOnUiThread(() -> {
+                    if (!isDestroyed()) Toast.makeText(this, removed
+                            ? R.string.offline_map_removed : R.string.offline_map_remove_failed,
+                            Toast.LENGTH_SHORT).show();
                 });
+            } catch (RuntimeException error) {
+                runOnUiThread(() -> {
+                    if (!isDestroyed()) Toast.makeText(this,
+                            R.string.offline_map_remove_failed, Toast.LENGTH_SHORT).show();
+                });
+            } finally {
+                // Removal requests switch to online even if local deletion fails.
+                completeMapMutation(app, true);
             }
         });
     }
@@ -2030,7 +2050,7 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
     }
 
     private void requestDiscoveryScan() {
-        if (map == null
+        if (isDestroyed() || AutoBenchmarkRunner.isRunning() || map == null
                 || map.getStyle() == null
                 || dataExecutor == null
                 || h3 == null) {
@@ -2055,6 +2075,7 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
     }
 
     private void scanDiscoveries() {
+        if (isDestroyed() || AutoBenchmarkRunner.isRunning()) return;
         if (!store.isDiscoveriesEnabled()
                 || map == null
                 || map.getStyle() == null
@@ -2119,6 +2140,8 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
         double currentLng = lastLng;
 
         dataExecutor.execute(() -> {
+            // Camera-only benchmark work must never initiate database writes.
+            if (AutoBenchmarkRunner.isRunning()) return;
             DiscoveryEngine.Result result;
             try {
                 result = DiscoveryEngine.process(
@@ -2144,6 +2167,7 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
 
             runOnUiThread(() -> {
                 if (generation != discoveryScanGeneration.get()
+                        || AutoBenchmarkRunner.isRunning()
                         || isDestroyed()
                         || !store.isDiscoveriesEnabled()
                         || map == null
@@ -2556,14 +2580,13 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
         mapView.onStart();
 
         if (!trackingReceiverRegistered) {
-            ContextCompat.registerReceiver(
-                    this,
-                    trackingReceiver,
-                    new IntentFilter(TrackingService.ACTION_STATE_CHANGED),
-                    ContextCompat.RECEIVER_NOT_EXPORTED
-            );
+            IntentFilter appStateFilter = new IntentFilter(TrackingService.ACTION_STATE_CHANGED);
+            appStateFilter.addAction(ACTION_OFFLINE_MAP_CHANGED);
+            ContextCompat.registerReceiver(this, trackingReceiver, appStateFilter,
+                    ContextCompat.RECEIVER_NOT_EXPORTED);
             trackingReceiverRegistered = true;
         }
+        refreshOfflineMapIfChanged();
 
         if (!providerReceiverRegistered) {
             IntentFilter filter = new IntentFilter(LocationManager.PROVIDERS_CHANGED_ACTION);
@@ -2660,9 +2683,6 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
         }
         if (overlayExecutor != null) {
             overlayExecutor.shutdownNow();
-        }
-        if (mapIoExecutor != null) {
-            mapIoExecutor.shutdownNow();
         }
         super.onDestroy();
     }

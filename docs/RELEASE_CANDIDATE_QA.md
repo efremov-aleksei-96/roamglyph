@@ -63,7 +63,8 @@ matrix or exact restored counts. Those remain required below.
 | GPX | Export the short session to a document provider | GPX opens in another GPX-capable app; chronological route and timestamps present |
 | Full backup | Stop tracking, export JSON v3; import twice | Sessions, cells, points, Discoveries restored; second import has no duplicates |
 | Old backup | Import a version-1 cell-only JSON and a version-2 backup | Old history remains valid and metadata are not invented |
-| Offline map deletion | Remove local PMTiles file | Reverts to online safely; no history deleted |
+| Offline map deletion | Disable internet, remove local PMTiles; repeat across Activity recreation, then import another map | File removal does not wait for online style; overlapping file changes are refused; latest completed map state is reloaded; no history deleted |
+| Automatic benchmark isolation | Let normal POI scanning settle, pause tracking, run automatic camera sweep with Discoveries enabled, including map recreation | Benchmark camera targets do not initiate discovery scans or writes, GPS/history unchanged; normal scanning resumes after the original map returns; an already executing pre-benchmark scan may finish |
 | Battery/process | Run a typical extended ride | No unexpected exit, repeated freezes, or unusual battery drain |
 | Restart | Force-close/open while recording; stop from notification | Recoverable state; stopping terminates foreground tracking |
 | Rapid tracking commands | Start, immediately Stop, then Start again before the first session initialization or close completes; repeat Stop from notification | Earlier queued fixes stay with their original session; no post-stop callback enters the new session, old close cannot stop the new run, final Stop closes the right session |

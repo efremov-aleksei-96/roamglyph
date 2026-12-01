@@ -616,6 +616,15 @@ public final class FogOverlayView extends View {
 
     private Tile buildTile(TileJob job) {
         FogWorldTileScheme.Key key = job.key;
+        double centerLat = (FogWorldTileScheme.north(key)
+                + FogWorldTileScheme.south(key)) * .5;
+        double mpp = 40075016.68557849 *
+                Math.cos(Math.toRadians(centerLat))
+                / (FogWorldTileScheme.TILE_PX * Math.pow(2, key.z));
+        float diameter = (float) (8.2 / Math.max(0.000001, mpp));
+        int sourceHalo = !rendererV2 && !rendererV3 && !rendererV4
+                ? FogRasterFeather.sourceHaloForTile(diameter, density, job.rasterScale) : 0;
+        int ringHalo = Math.max(300, sourceHalo);
         // The index is shared with MainActivity's serialized GPS updates.
         // Both operations use this lock; no mutable spatial HashMap is read
         // concurrently with addAll/replaceAll.
@@ -626,7 +635,7 @@ public final class FogOverlayView extends View {
                     FogWorldTileScheme.north(key),
                     FogWorldTileScheme.east(key),
                     FogWorldTileScheme.south(key),
-                    FogWorldTileScheme.west(key), key.z);
+                    FogWorldTileScheme.west(key), key.z, sourceHalo);
         }
         if (cancelled(job) || result.preservePreviousGeometry) return null;
 
@@ -653,10 +662,10 @@ public final class FogOverlayView extends View {
                 }
                 // The feather raster reads off-tile source pixels.
                 // Include rings intersecting that neighbourhood as well.
-                if (!first && maxX >= -300 && minX <=
-                        FogWorldTileScheme.TILE_PX + 300
-                        && maxY >= -300 && minY <=
-                        FogWorldTileScheme.TILE_PX + 300) {
+                if (!first && maxX >= -ringHalo && minX <=
+                        FogWorldTileScheme.TILE_PX + ringHalo
+                        && maxY >= -ringHalo && minY <=
+                        FogWorldTileScheme.TILE_PX + ringHalo) {
                     ringPath.close();
                     exact.addPath(ringPath);
                 }
@@ -670,12 +679,6 @@ public final class FogOverlayView extends View {
             return new Tile(key, exact, new Bitmap[0], job.epoch);
         }
 
-        double centerLat = (FogWorldTileScheme.north(key)
-                + FogWorldTileScheme.south(key)) * .5;
-        double mpp = 40075016.68557849 *
-                Math.cos(Math.toRadians(centerLat))
-                / (FogWorldTileScheme.TILE_PX * Math.pow(2, key.z));
-        float diameter = (float) (8.2 / Math.max(0.000001, mpp));
         Bitmap[] masks = rendererV4
                 ? FogOrganicRaster.createPyramid(
                         exact, corridor,

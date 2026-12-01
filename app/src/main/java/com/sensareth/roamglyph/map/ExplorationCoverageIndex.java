@@ -123,8 +123,13 @@ public final class ExplorationCoverageIndex {
         double radiusDegrees = 0.00013 * Math.pow(Math.sqrt(7), SOURCE_RESOLUTION - resolution);
         double minLat = Math.max(-90.0, south - radiusDegrees);
         double maxLat = Math.min(90.0, north + radiusDegrees);
-        double minLng = Math.max(-180.0, west - radiusDegrees);
-        double maxLng = Math.min(180.0, east + radiusDegrees);
+        // Longitude degrees shrink toward the poles. Keep the cell-center
+        // margin conservative over the entire queried latitude interval.
+        double maxAbsLatitude = Math.max(Math.abs(minLat), Math.abs(maxLat));
+        double longitudeRadius = radiusDegrees / Math.max(1e-6,
+                Math.cos(Math.toRadians(maxAbsLatitude)));
+        double minLng = Math.max(-180.0, west - longitudeRadius);
+        double maxLng = Math.min(180.0, east + longitudeRadius);
 
         int y1 = bucketCoordinate(minLat);
         int y2 = bucketCoordinate(maxLat);
