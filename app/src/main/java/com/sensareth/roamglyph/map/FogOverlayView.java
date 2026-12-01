@@ -137,15 +137,21 @@ public final class FogOverlayView extends View {
         final int epoch;
         final float rasterScale;
         final long enqueuedAtNanos;
+        final FogPerformanceDiagnostics measurementOwner;
+        final long measurementToken;
         // Sticky: the camera may leave and re-enter this tile before the
         // worker posts its result. Never reinterpret an aborted job as
         // a deterministic empty H3 tile.
         volatile boolean wasCancelled;
-        TileJob(FogWorldTileScheme.Key key, int epoch, float rasterScale) {
+        TileJob(FogWorldTileScheme.Key key, int epoch, float rasterScale,
+                FogPerformanceDiagnostics measurementOwner) {
             this.key = key;
             this.epoch = epoch;
             this.rasterScale = rasterScale;
             this.enqueuedAtNanos = SystemClock.elapsedRealtimeNanos();
+            this.measurementOwner = measurementOwner;
+            this.measurementToken = measurementOwner == null ? 0L
+                    : measurementOwner.tileMeasurementToken();
         }
     }
 
@@ -523,7 +529,7 @@ public final class FogOverlayView extends View {
                     continue;
                 }
                 if (needsTile && pending.add(key)) {
-                    jobs.add(new TileJob(key, epoch, rasterScale));
+                    jobs.add(new TileJob(key, epoch, rasterScale, diagnostics));
                     queued++;
                 }
             }
@@ -576,12 +582,13 @@ public final class FogOverlayView extends View {
                     }
                 }
                 FogPerformanceDiagnostics metrics = diagnostics;
-                if (metrics != null) {
+                if (metrics != null && metrics == work.measurementOwner) {
                     int outcome = work.wasCancelled
                             ? FogPerformanceDiagnostics.BUILD_CANCELLED
                             : tile == null ? FogPerformanceDiagnostics.BUILD_NO_RESULT
+                            : tile.mipmaps.length == 0 ? FogPerformanceDiagnostics.BUILD_EMPTY
                             : FogPerformanceDiagnostics.BUILD_SUCCESS;
-                    metrics.recordTileBuild(
+                    metrics.recordMeasuredTileBuild(work.measurementToken,
                             Math.max(0L, buildStartedNanos - work.enqueuedAtNanos),
                             SystemClock.elapsedRealtimeNanos() - buildStartedNanos,
                             outcome);
@@ -734,7 +741,7 @@ public final class FogOverlayView extends View {
         if (tile.mipmaps.length > 0 && wanted.contains(job.key)
                 && FogWorldTileScheme.needsSharperRaster(job.rasterScale, desired)
                 && pending.add(job.key)) {
-            jobs.add(new TileJob(job.key, job.epoch, desired));
+            jobs.add(new TileJob(job.key, job.epoch, desired, diagnostics));
             startWorker();
         }
         // One invalidation per worker completion need not force a separate UI

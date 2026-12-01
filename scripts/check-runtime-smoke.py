@@ -82,6 +82,16 @@ REQUIRED_UNIT |= {
 }
 
 
+REQUIRED_UNIT |= {
+    ("com.sensareth.roamglyph.map.FogPerformanceDiagnosticsTest",
+     "warmupAndPreviousTrialJobsCannotEnterNewMeasurement"),
+    ("com.sensareth.roamglyph.map.FogPerformanceDiagnosticsTest",
+     "phaseChangesExcludeOutstandingJobsEvenAfterReturningToSamePhase"),
+    ("com.sensareth.roamglyph.map.FogPerformanceDiagnosticsTest",
+     "emptyTilesDoNotCountAsRasterizedWork"),
+}
+
+
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)

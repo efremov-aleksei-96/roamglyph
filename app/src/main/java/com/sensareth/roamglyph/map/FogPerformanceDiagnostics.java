@@ -16,6 +16,7 @@ public final class FogPerformanceDiagnostics {
     public static final int BUILD_SUCCESS = 0;
     public static final int BUILD_CANCELLED = 1;
     public static final int BUILD_NO_RESULT = 2;
+    public static final int BUILD_EMPTY = 3;
 
     /** Immutable in-memory summary; counts have their own sample denominators. */
     public static final class BenchmarkSummary {
@@ -27,6 +28,7 @@ public final class FogPerformanceDiagnostics {
                 successfulBuildP95Ms;
         public final long successfulQueueSamples;
         public final long tileBuilds, tileSuccess, tileCancelled, tileNoResult;
+        public final long tileRasterized, tileEmpty;
         public final long missingLookups;
         public final int peakPending, peakQueueDepth;
         public final long prunedQueuedJobs, deferredPrefetchRequests;
@@ -47,6 +49,8 @@ public final class FogPerformanceDiagnostics {
             successfulQueueSamples = p.successQueueWait.totalCount;
             tileBuilds = p.tileBuild.totalCount;
             tileSuccess = p.builtTiles;
+            tileRasterized = p.rasterizedTiles;
+            tileEmpty = p.emptyTiles;
             tileCancelled = p.cancelledTiles;
             tileNoResult = p.noResultTiles;
             missingLookups = p.requestedMissingTiles;
@@ -61,6 +65,7 @@ public final class FogPerformanceDiagnostics {
 
     private boolean fogEnabled;
     private long startedAtMillis;
+    private long tileMeasurementGeneration;
     private Phase on = new Phase();
     private Phase off = new Phase();
 
@@ -131,6 +136,8 @@ public final class FogPerformanceDiagnostics {
         long requestedMissingTiles;
         long queuedTiles;
         long builtTiles;
+        long rasterizedTiles;
+        long emptyTiles;
         long failedTiles;
         long cancelledTiles;
         long noResultTiles;
@@ -174,6 +181,8 @@ public final class FogPerformanceDiagnostics {
                     .append(successTileBuild.report()).append('\n');
             s.append("Build outcomes: success=").append(builtTiles)
                     .append("; aborted/failed=").append(failedTiles).append('\n');
+            s.append("Successful tile detail: rasterized=").append(rasterizedTiles)
+                    .append("; empty=").append(emptyTiles).append('\n');
             s.append("Build detail: cancelled=").append(cancelledTiles)
                     .append("; no-result=").append(noResultTiles).append('\n');
             s.append("Peak pending tiles: ").append(peakPending).append('\n');
@@ -197,10 +206,12 @@ public final class FogPerformanceDiagnostics {
     }
 
     public synchronized void setFogEnabled(boolean enabled) {
+        if (fogEnabled != enabled) tileMeasurementGeneration++;
         fogEnabled = enabled;
     }
 
     public synchronized void reset() {
+        tileMeasurementGeneration++;
         on = new Phase();
         off = new Phase();
         startedAtMillis = System.currentTimeMillis();
@@ -259,14 +270,27 @@ public final class FogPerformanceDiagnostics {
                 success ? BUILD_SUCCESS : BUILD_NO_RESULT);
     }
 
+    /** Capture at enqueue, not completion: warm-up/old trial jobs are excluded. */
+    synchronized long tileMeasurementToken() {
+        return tileMeasurementGeneration;
+    }
+
+    synchronized void recordMeasuredTileBuild(long token, long queueDelayNs,
+                                              long processingNs, int outcome) {
+        if (token != tileMeasurementGeneration) return;
+        recordTileBuild(queueDelayNs, processingNs, outcome);
+    }
+
     /** Distinguish obsolete work from builds which produced no tile. */
     public synchronized void recordTileBuild(long queueDelayNs,
                                              long processingNs, int outcome) {
         Phase p = current();
         p.queueWait.add(queueDelayNs);
         p.tileBuild.add(processingNs);
-        if (outcome == BUILD_SUCCESS) {
+        if (outcome == BUILD_SUCCESS || outcome == BUILD_EMPTY) {
             p.builtTiles++;
+            if (outcome == BUILD_EMPTY) p.emptyTiles++;
+            else p.rasterizedTiles++;
             p.successQueueWait.add(queueDelayNs);
             p.successTileBuild.add(processingNs);
         } else {
@@ -314,6 +338,8 @@ public final class FogPerformanceDiagnostics {
         s.append("Current fog: ").append(fogEnabled ? "ON" : "OFF").append('\n');
         s.append("Percentiles use latest ").append(MAX_SAMPLES)
                 .append(" samples; averages and counts use all samples since reset.\n");
+        s.append("Tile worker outcomes include empty tiles; jobs crossing a reset ")
+                .append("or fog-phase change are excluded.\n");
         s.append(on.report("FOG ON"));
         s.append(off.report("FOG OFF"));
         s.append("\nIMPORTANT: Android Window FrameMetrics may exclude MapLibre "

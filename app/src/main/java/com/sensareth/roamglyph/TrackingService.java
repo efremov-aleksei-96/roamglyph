@@ -185,7 +185,7 @@ public final class TrackingService extends Service {
     }
 
     private boolean registerLocationUpdates(TrackingRun run) {
-        if (locationManager == null) return false;
+        if (locationManager == null || !hasLocationPermission()) return false;
         LocationListener listener = new LocationListener() {
             @Override public void onLocationChanged(@NonNull Location location) {
                 if (isCurrent(run) && isLocationEnabled()) receiveLocation(run, location);
@@ -220,6 +220,11 @@ public final class TrackingService extends Service {
                         UPDATE_INTERVAL_MS, MIN_DISTANCE_M, listener, Looper.getMainLooper());
                 registered = true;
             }
+        } catch (SecurityException error) {
+            // Permission can be revoked between the check and either request.
+            Log.e("RoamGlyph", "Location permission revoked during registration", error);
+            removeLocationUpdates();
+            return false;
         } catch (RuntimeException error) {
             Log.e("RoamGlyph", "Cannot register location provider", error);
             removeLocationUpdates();

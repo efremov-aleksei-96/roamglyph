@@ -357,10 +357,15 @@ public final class AutoBenchmarkRunner {
     private void saveStep(Session run) {
         if (session != run || !stageStarted) return;
         AutoBenchmarkPlan.Mode mode = run.mode();
-        FogPerformanceDiagnostics.BenchmarkSummary summary = metrics == null
-                ? null : metrics.benchmarkSummary();
-        String result = metrics == null
-                ? "Diagnostics unavailable" : metrics.report();
+        FogPerformanceDiagnostics.BenchmarkSummary summary = null;
+        String result = "Diagnostics unavailable";
+        if (metrics != null) {
+            // The summary and its raw evidence must describe the same sample set.
+            synchronized (metrics) {
+                summary = metrics.benchmarkSummary();
+                result = metrics.report();
+            }
+        }
         String label = run.label();
         run.reports.add("\n=== " + (run.step + 1) + "/" + run.modes.size()
                 + ": " + label + " ===\n" + result);
@@ -369,13 +374,14 @@ public final class AutoBenchmarkRunner {
                     ? Double.NaN
                     : 100.0 * summary.windowAbove16 / summary.windowSamples;
             String workload = run.scenario == AutoBenchmarkPath.Scenario.NEW_TERRITORY
-                    && summary.tileSuccess < 100 ? "LOW TILE WORKLOAD" : "measured";
+                    && summary.tileRasterized < 100 ? "LOW RASTER WORKLOAD" : "measured";
             run.summaryRows.add(String.format(Locale.US,
-                    "%s | %d | %.2f | %.2f | %.1f%% | %d | %d/%d/%d | %d | %d | %d | %.1f | %.1f | %.1f | %s",
+                    "%s | %d | %.2f | %.2f | %.1f%% | %d | %d/%d/%d | %d/%d | %d | %d | %d | %.1f | %.1f | %.1f | %s",
                     label, summary.windowSamples, summary.windowP95Ms,
                     summary.windowP99Ms, longFrameRate,
                     summary.missingLookups, summary.tileSuccess,
                     summary.tileCancelled, summary.tileNoResult,
+                    summary.tileRasterized, summary.tileEmpty,
                     summary.prunedQueuedJobs, summary.peakQueueDepth,
                     summary.deferredPrefetchRequests, summary.queueP95Ms,
                     summary.successfulQueueP95Ms,
@@ -402,7 +408,11 @@ public final class AutoBenchmarkRunner {
                     .append("Camera positions are derived in memory. No GPS tracks, ")
                     .append("coordinates or visited history in this report.\n")
                     .append("Window FrameMetrics are NOT the map GPU FPS. ")
-                    .append("Stress is not proven unless substantial new tiles build.\n");
+                    .append("Stress is not proven unless substantial new tiles build. ")
+                    .append("Worker success includes empty tiles; the rasterized count excludes them. ")
+                    .append("LOW RASTER WORKLOAD means fewer than 100 rasterized tiles; ")
+                    .append("this threshold is a heuristic, not proof of GPU stress. ")
+                    .append("Jobs crossing measurement resets are excluded.\n");
             if (run.comparePruning) report.append(
                     "A/B trial order alternates OFF/ON and ON/OFF per mode. "
                     + "Metrics from successful worker jobs are reported separately. "
@@ -419,7 +429,7 @@ public final class AutoBenchmarkRunner {
                     + "Window FrameMetrics are NOT the map GPU presentation FPS.\n");
             report.append("\n=== COMPARISON SUMMARY ===\n");
             report.append("Mode | window n | p95 ms | p99 ms | >16.7ms | ")
-                    .append("miss lookups | built/cancelled/no-result | pruned | queue peak | deferred-prefetch | "
+                    .append("miss lookups | built/cancelled/no-result | rasterized/empty | pruned | queue peak | deferred-prefetch | "
                             + "all-job queue p95 ms | successful queue p95 ms | "
                             + "successful build p95 ms | load\n");
             for (String row : run.summaryRows) report.append(row).append('\n');

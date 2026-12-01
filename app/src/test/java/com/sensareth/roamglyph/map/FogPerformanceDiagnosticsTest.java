@@ -116,4 +116,67 @@ public class FogPerformanceDiagnosticsTest {
         assertTrue(report.contains("[FOG OFF]\nWindow frame TOTAL_DURATION: none\nMapLibre rendered-frame callbacks: 1"));
     }
 
+
+    @Test public void warmupAndPreviousTrialJobsCannotEnterNewMeasurement() {
+        FogPerformanceDiagnostics metrics = new FogPerformanceDiagnostics(true);
+        long warmup = metrics.tileMeasurementToken();
+        metrics.reset();
+        long current = metrics.tileMeasurementToken();
+        metrics.recordMeasuredTileBuild(warmup, 500_000_000L, 50_000_000L,
+                FogPerformanceDiagnostics.BUILD_SUCCESS);
+        metrics.recordMeasuredTileBuild(warmup, 800_000_000L, 0,
+                FogPerformanceDiagnostics.BUILD_CANCELLED);
+        metrics.recordMeasuredTileBuild(current, 10_000_000L, 20_000_000L,
+                FogPerformanceDiagnostics.BUILD_SUCCESS);
+        metrics.recordMeasuredTileBuild(current, 40_000_000L, 1_000_000L,
+                FogPerformanceDiagnostics.BUILD_CANCELLED);
+        FogPerformanceDiagnostics.BenchmarkSummary summary = metrics.benchmarkSummary();
+        org.junit.Assert.assertEquals(2L, summary.tileBuilds);
+        org.junit.Assert.assertEquals(1L, summary.tileSuccess);
+        org.junit.Assert.assertEquals(1L, summary.tileCancelled);
+        org.junit.Assert.assertEquals(10.0, summary.successfulQueueP95Ms, 0.0);
+        org.junit.Assert.assertEquals(20.0, summary.successfulBuildP95Ms, 0.0);
+        metrics.reset();
+        metrics.recordMeasuredTileBuild(current, 1L, 1L,
+                FogPerformanceDiagnostics.BUILD_SUCCESS);
+        org.junit.Assert.assertEquals(0L, metrics.benchmarkSummary().tileBuilds);
+    }
+
+    @Test public void phaseChangesExcludeOutstandingJobsEvenAfterReturningToSamePhase() {
+        FogPerformanceDiagnostics metrics = new FogPerformanceDiagnostics(true);
+        long old = metrics.tileMeasurementToken();
+        metrics.setFogEnabled(false);
+        long off = metrics.tileMeasurementToken();
+        metrics.recordMeasuredTileBuild(old, 1L, 1L, FogPerformanceDiagnostics.BUILD_SUCCESS);
+        org.junit.Assert.assertEquals(0L, metrics.benchmarkSummary().tileBuilds);
+        metrics.recordMeasuredTileBuild(off, 1L, 1L, FogPerformanceDiagnostics.BUILD_SUCCESS);
+        org.junit.Assert.assertEquals(1L, metrics.benchmarkSummary().tileBuilds);
+        metrics.setFogEnabled(true);
+        long on = metrics.tileMeasurementToken();
+        metrics.recordMeasuredTileBuild(old, 1L, 1L, FogPerformanceDiagnostics.BUILD_SUCCESS);
+        metrics.recordMeasuredTileBuild(off, 1L, 1L, FogPerformanceDiagnostics.BUILD_SUCCESS);
+        org.junit.Assert.assertEquals(0L, metrics.benchmarkSummary().tileBuilds);
+        metrics.setFogEnabled(true);
+        metrics.recordMeasuredTileBuild(on, 1L, 1L, FogPerformanceDiagnostics.BUILD_SUCCESS);
+        org.junit.Assert.assertEquals(1L, metrics.benchmarkSummary().tileBuilds);
+    }
+
+
+    @Test public void emptyTilesDoNotCountAsRasterizedWork() {
+        FogPerformanceDiagnostics metrics = new FogPerformanceDiagnostics(true);
+        long token = metrics.tileMeasurementToken();
+        for (int n = 0; n < 120; n++) {
+            metrics.recordMeasuredTileBuild(token, 1L, 2L,
+                    FogPerformanceDiagnostics.BUILD_EMPTY);
+        }
+        metrics.recordMeasuredTileBuild(token, 10L, 20L,
+                FogPerformanceDiagnostics.BUILD_SUCCESS);
+        FogPerformanceDiagnostics.BenchmarkSummary summary = metrics.benchmarkSummary();
+        org.junit.Assert.assertEquals(121L, summary.tileSuccess);
+        org.junit.Assert.assertEquals(1L, summary.tileRasterized);
+        org.junit.Assert.assertEquals(120L, summary.tileEmpty);
+        org.junit.Assert.assertEquals(121L, summary.successfulQueueSamples);
+        assertTrue(metrics.report().contains("Successful tile detail: rasterized=1; empty=120"));
+    }
+
 }
