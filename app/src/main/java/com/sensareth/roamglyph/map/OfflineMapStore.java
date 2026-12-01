@@ -12,6 +12,8 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
@@ -151,5 +153,37 @@ public final class OfflineMapStore {
         if (tileType != TILE_TYPE_MVT) {
             throw new IOException("Only vector MVT PMTiles archives are supported");
         }
+
+        // PMTiles v3 header section offsets/lengths are unsigned little-endian
+        // 64-bit values. Reject values outside the actual signed-long file size
+        // before arithmetic. Sections need not be stored in canonical order.
+        ByteBuffer fields = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN);
+        long fileSize = file.length();
+        long[] starts = new long[4];
+        long[] ends = new long[4];
+        for (int i = 0; i < starts.length; i++) {
+            long start = fields.getLong(8 + i * 16);
+            long length = fields.getLong(16 + i * 16);
+            if (start < 0 || length < 0 || start > fileSize
+                    || length > fileSize - start
+                    || (length > 0 && start < HEADER_SIZE)
+                    || (i != 2 && length == 0)) {
+                throw new IOException("Invalid PMTiles section range");
+            }
+            starts[i] = start;
+            ends[i] = start + length;
+        }
+        if (ends[0] > 16_384L) {
+            throw new IOException("PMTiles root directory exceeds first 16 KiB");
+        }
+        for (int i = 0; i < starts.length; i++) {
+            for (int j = i + 1; j < starts.length; j++) {
+                if (starts[i] < ends[i] && starts[j] < ends[j]
+                        && starts[i] < ends[j] && starts[j] < ends[i]) {
+                    throw new IOException("Overlapping PMTiles sections");
+                }
+            }
+        }
+        // Bounds validation is not a complete directory/tile decode.
     }
 }

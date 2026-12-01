@@ -25,7 +25,7 @@ public final class ExplorationRepository {
     private final RoamglyphDatabase database;
     private final ExplorationDao dao;
     private long lastAcceptedElapsedNanos;
-    @Nullable private String lastAcceptedSessionId;
+    @Nullable private GpsPointEntity lastAcceptedPoint;
 
     public ExplorationRepository(Context context) {
         this(RoamglyphDatabase.get(context));
@@ -291,11 +291,12 @@ public final class ExplorationRepository {
             accuracyM = 0f;
         }
 
-        GpsPointEntity previous = dao.getLatestAcceptedPoint(sessionId);
+        boolean sameLiveSession = lastAcceptedPoint != null
+                && sessionId.equals(lastAcceptedPoint.sessionId);
+        GpsPointEntity previous = sameLiveSession
+                ? lastAcceptedPoint : dao.getLatestAcceptedPoint(sessionId);
         long fixElapsedNanos = location.getElapsedRealtimeNanos();
-        long previousElapsedNanos = sessionId.equals(lastAcceptedSessionId)
-                ? lastAcceptedElapsedNanos
-                : 0L;
+        long previousElapsedNanos = sameLiveSession ? lastAcceptedElapsedNanos : 0L;
         String rejectionReason = GpsAcceptancePolicy.isStaleFix(
                 fixElapsedNanos,
                 SystemClock.elapsedRealtimeNanos(),
@@ -305,7 +306,9 @@ public final class ExplorationRepository {
                 location.getLatitude(),
                 location.getLongitude(),
                 accuracyM,
-                previous
+                previous,
+                fixElapsedNanos,
+                previousElapsedNanos
         );
 
         boolean accepted = rejectionReason == null;
@@ -355,8 +358,10 @@ public final class ExplorationRepository {
         }
 
         double distanceDeltaM = 0.0;
-        // A wall-clock rollback must not inflate the persisted distance.
-        if (previous != null && timestampMs > previous.timestampMs) {
+        // Use the same predecessor as the jump check. Without a live monotonic
+        // predecessor, a wall-clock rollback must not inflate persisted distance.
+        if (previous != null && (previousElapsedNanos > 0L
+                || timestampMs > previous.timestampMs)) {
             distanceDeltaM = GpsAcceptancePolicy.distanceMeters(
                     previous.latitude,
                     previous.longitude,
@@ -388,7 +393,7 @@ public final class ExplorationRepository {
             );
         });
 
-        lastAcceptedSessionId = sessionId;
+        lastAcceptedPoint = point;
         lastAcceptedElapsedNanos = fixElapsedNanos;
 
         return new TrackingResult(

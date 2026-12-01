@@ -30,6 +30,20 @@ REQUIRED_UNIT = {
 }
 
 
+REQUIRED_UNIT |= {
+    ("com.sensareth.roamglyph.map.OfflineMapStoreTest", name)
+    for name in (
+        "acceptsBoundedPmtilesV3MvtSections",
+        "rejectsHeaderOnlyArchive",
+        "rejectsInvalidSectionRanges",
+        "acceptsReorderedSectionsAndEmptyOptionalLeafDirectory",
+        "rejectsRootBeyondFirst16KiB",
+    )
+}
+REQUIRED_UNIT.add(("com.sensareth.roamglyph.data.GpsAcceptancePolicyTest",
+                   "monotonicJumpCheckSurvivesWallClockCorrections"))
+
+
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)

@@ -156,4 +156,23 @@ public class GpsAcceptancePolicyTest {
         assertTrue(distance > 100.0);
         assertTrue(distance < 120.0);
     }
+
+    @Test
+    public void monotonicJumpCheckSurvivesWallClockCorrections() {
+        GpsPointEntity previous = new GpsPointEntity(
+                "p1", "s1", 10_000L, 0, 0, 5f,
+                null, null, "gps", true, "cell", null
+        );
+        for (long wallTime : new long[]{9_999L, 10_000L, 10_000_000L}) {
+            assertEquals("jump", GpsAcceptancePolicy.rejectionReason(
+                    wallTime, 0.1, 0, 5f, previous,
+                    101_000_000_000L, 100_000_000_000L
+            ));
+            assertNull(GpsAcceptancePolicy.rejectionReason(
+                    wallTime, 0.0001, 0, 5f, previous,
+                    101_000_000_000L, 100_000_000_000L
+            ));
+        }
+    }
+
 }
