@@ -41,4 +41,23 @@ public final class UpdateDownloadRecordTest {
         assertFalse(record(1234, 35, TAG, "../" + NAME, URL, DIGEST).isValid());
         assertFalse(record(1234, 35, TAG, "foo.apk", URL, DIGEST).isValid());
     }
+
+    @Test public void staleDownloadCannotOwnReplacementOrItsStage() {
+        UpdateDownloadRecord old = record(12, 35, TAG, NAME, URL, DIGEST);
+        UpdateDownloadRecord next = record(123, 35, TAG, NAME, URL, DIGEST);
+        assertTrue(old.isCurrent(record(12, 35, TAG, NAME, URL, DIGEST)));
+        assertFalse(old.isCurrent(next));
+        assertFalse(old.isCurrent(null));
+        assertTrue(old.ownsStage(old.stagingPrefix() + "456.apk"));
+        assertFalse(old.ownsStage(next.stagingPrefix() + "456.apk"));
+        assertFalse(old.ownsStage(old.stagingPrefix() + "456.download"));
+        assertFalse(old.ownsStage("roamglyph-verified-legacy.apk"));
+    }
+
+    @Test public void cleanupRequiresSafeExpectedFileName() {
+        assertTrue(record(12, 35, TAG, NAME, URL, "bad-digest").hasExpectedName());
+        assertFalse(record(12, 35, TAG, "../../outside", URL, DIGEST).hasExpectedName());
+        assertFalse(record(12, 34, TAG, NAME, URL, DIGEST).hasExpectedName());
+    }
+
 }

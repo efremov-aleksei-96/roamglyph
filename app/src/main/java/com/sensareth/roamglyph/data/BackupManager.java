@@ -320,11 +320,7 @@ public final class BackupManager {
         try (JsonReader reader = newReader(file)) {
             reader.beginObject();
             while (reader.hasNext()) {
-                String name = reader.nextName();
-                if (!fields.add(name)) {
-                    throw new IOException("Duplicate backup field: " + name);
-                }
-                switch (name) {
+                switch (uniqueField(reader, fields)) {
                     case "format":
                         format = reader.nextString();
                         break;
@@ -611,7 +607,7 @@ public final class BackupManager {
         writer.endObject();
     }
 
-    private static VisitedCellEntity readVisitedCell(
+    static VisitedCellEntity readVisitedCell(
             JsonReader reader,
             @Nullable String sourceOverride
     ) throws IOException {
@@ -619,9 +615,10 @@ public final class BackupManager {
         Long firstSeenAtMs = null;
         String source = "unknown";
 
+        Set<String> fields = new HashSet<>();
         reader.beginObject();
         while (reader.hasNext()) {
-            switch (reader.nextName()) {
+            switch (uniqueField(reader, fields)) {
                 case "h3":
                     h3 = reader.nextString();
                     break;
@@ -643,7 +640,7 @@ public final class BackupManager {
         return new VisitedCellEntity(h3, firstSeenAtMs, source);
     }
 
-    private static SessionEntity readSession(
+    static SessionEntity readSession(
             JsonReader reader,
             boolean imported
     ) throws IOException {
@@ -655,9 +652,10 @@ public final class BackupManager {
         long newCells = 0L;
         String source = "unknown";
 
+        Set<String> fields = new HashSet<>();
         reader.beginObject();
         while (reader.hasNext()) {
-            switch (reader.nextName()) {
+            switch (uniqueField(reader, fields)) {
                 case "session_id":
                     id = reader.nextString();
                     break;
@@ -705,7 +703,7 @@ public final class BackupManager {
         );
     }
 
-    private static GpsPointEntity readGpsPoint(JsonReader reader) throws IOException {
+    static GpsPointEntity readGpsPoint(JsonReader reader) throws IOException {
         String pointId = null;
         String sessionId = null;
         long timestamp = 0L;
@@ -719,9 +717,10 @@ public final class BackupManager {
         String h3 = null;
         String rejection = null;
 
+        Set<String> fields = new HashSet<>();
         reader.beginObject();
         while (reader.hasNext()) {
-            switch (reader.nextName()) {
+            switch (uniqueField(reader, fields)) {
                 case "point_id":
                     pointId = reader.nextString();
                     break;
@@ -788,7 +787,7 @@ public final class BackupManager {
         return point;
     }
 
-    private static DiscoveryEntity readDiscovery(JsonReader reader) throws IOException {
+    static DiscoveryEntity readDiscovery(JsonReader reader) throws IOException {
         String id = null;
         String name = null;
         String category = null;
@@ -799,9 +798,10 @@ public final class BackupManager {
         Long discoveredAtMs = null;
         String source = "unknown";
 
+        Set<String> fields = new HashSet<>();
         reader.beginObject();
         while (reader.hasNext()) {
-            switch (reader.nextName()) {
+            switch (uniqueField(reader, fields)) {
                 case "discovery_id":
                     id = reader.nextString();
                     break;
@@ -854,6 +854,14 @@ public final class BackupManager {
                 discoveredAtMs,
                 source
         );
+    }
+
+    private static String uniqueField(JsonReader reader, Set<String> fields) throws IOException {
+        String name = reader.nextName();
+        if (!fields.add(name)) {
+            throw new IOException("Duplicate backup field: " + name);
+        }
+        return name;
     }
 
     private static void validatePoint(GpsPointEntity point) throws IOException {

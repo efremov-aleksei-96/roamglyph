@@ -85,4 +85,15 @@ public final class FogTileQueuePriorityTest {
         assertNull(FogTileQueuePriority.pollVisibleFirst(
                 jobs, Collections.singleton(key(1)), x -> x));
     }
+
+    @Test public void staleCompletionCannotReleaseNewEpochPendingKey() {
+        HashSet<FogWorldTileScheme.Key> pending = new HashSet<>();
+        pending.add(key(7)); // Same geographic key, new coverage generation.
+        assertTrue(!FogTileQueuePriority.releaseCompleted(pending, key(7), 1, 2));
+        assertTrue(pending.contains(key(7)));
+        assertTrue(FogTileQueuePriority.releaseCompleted(pending, key(7), 2, 2));
+        assertTrue(pending.isEmpty());
+        assertTrue(!FogTileQueuePriority.releaseCompleted(pending, key(7), 2, 2));
+    }
+
 }

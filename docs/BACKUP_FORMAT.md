@@ -127,7 +127,7 @@ Before importing version 2 or 3, Roamglyph performs a complete validation pass:
 - format/version/resolution are checked;
 - required arrays must exist;
 - H3 values are validated at resolution 13; accepted GPS point cells must match their coordinates;
-- duplicate top-level field names and trailing data are rejected;
+- duplicate field names in the top-level object and individual records, and trailing data, are rejected;
 - coordinates and basic numeric ranges are validated;
 - duplicate session IDs are rejected;
 - every GPS point must reference a session present in the backup;

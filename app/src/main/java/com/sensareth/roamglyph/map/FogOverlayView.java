@@ -693,7 +693,12 @@ public final class FogOverlayView extends View {
     }
 
     private void finishTile(TileJob job, Tile tile) {
-        pending.remove(job.key);
+        // Epoch resets clear pending and may enqueue the same key immediately.
+        // An old completion must never release the new generation's ownership.
+        if (!FogTileQueuePriority.releaseCompleted(pending, job.key, job.epoch, coverageEpoch)) {
+            if (tile != null) tile.recycle();
+            return;
+        }
         if (job.wasCancelled || disposed || !enabled || job.epoch != coverageEpoch
                 || !wanted.contains(job.key)) {
             if (tile != null) tile.recycle();

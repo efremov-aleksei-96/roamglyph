@@ -473,11 +473,15 @@ public final class AppUpdateManager {
                 // Activity rotation/process teardown is not a corrupt download.
                 // Do not delete the system job that the replacement Activity owns.
                 if (disposed || Thread.currentThread().isInterrupted()) return;
-                rememberFailure(-3);
-                forgetDownload(record, true);
-                // If the error occurred after Home was pressed, the private
-                // failure flag survives until the next Activity resume.
-                onUi(this::showDeferredDownloadFailure);
+                // Serialize record changes with enqueue/cancel on the UI thread.
+                // An obsolete worker must not clear a replacement download or
+                // store a failure flag for a download the user already cancelled.
+                activity.runOnUiThread(() -> {
+                    if (disposed || !record.isCurrent(readRecord())) return;
+                    rememberFailure(-3);
+                    forgetDownload(record, true);
+                    if (foreground) showDeferredDownloadFailure();
+                });
             } finally {
                 verifying.set(false);
             }
@@ -521,7 +525,7 @@ public final class AppUpdateManager {
         }
         // Every Activity/verifier owns a distinct private staging path.
         // Rotation cannot cause an obsolete worker to truncate a new file.
-        File staged = File.createTempFile("roamglyph-verified-", ".apk", directory);
+        File staged = File.createTempFile(record.stagingPrefix(), ".apk", directory);
         try {
             try (InputStream input = new FileInputStream(downloaded);
                  FileOutputStream output = new FileOutputStream(staged)) {
@@ -569,22 +573,23 @@ public final class AppUpdateManager {
 
     private void forgetDownload(UpdateDownloadRecord record, boolean removeSystemJob) {
         UpdateDownloadRecord current = readRecord();
-        if (current == null || current.id != record.id) return;
+        if (!record.isCurrent(current)) return;
         preferences.edit()
                 .remove(DOWNLOAD_ID).remove(DOWNLOAD_CODE).remove(DOWNLOAD_TAG)
                 .remove(DOWNLOAD_NAME).remove(DOWNLOAD_URL).remove(DOWNLOAD_DIGEST)
                 .commit();
         if (removeSystemJob) downloads.remove(record.id);
         try {
-            File output = destination(record.name);
-            if (output.isFile()) output.delete();
+            if (record.hasExpectedName()) {
+                File output = destination(record.name);
+                if (output.isFile()) output.delete();
+            }
         } catch (RuntimeException ignored) {
             // Storage can be unavailable after an external storage transition.
         }
         if (installerPromptedId == record.id) installerPromptedId = -1L;
         File directory = new File(activity.getCacheDir(), "updates");
-        File[] staged = directory.listFiles((dir, name) ->
-                name.startsWith("roamglyph-verified-") && name.endsWith(".apk"));
+        File[] staged = directory.listFiles((dir, name) -> record.ownsStage(name));
         if (staged != null) for (File verified : staged) verified.delete();
         pendingInstall = null;
         lastVerifiedStage = null;

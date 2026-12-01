@@ -19,6 +19,7 @@ REQUIRED = {
         "exportFailureReleasesTransaction",
         "rejectsAmbiguousBackupDocuments",
         "gpxUsesOneSnapshotAcrossPages",
+        "rejectsDuplicateFieldsInsideBackupRecords",
     )
 }
 
@@ -45,6 +46,16 @@ REQUIRED_UNIT |= {
 }
 REQUIRED_UNIT.add(("com.sensareth.roamglyph.data.GpsAcceptancePolicyTest",
                    "monotonicJumpCheckSurvivesWallClockCorrections"))
+
+
+REQUIRED_UNIT |= {
+    ("com.sensareth.roamglyph.updates.UpdateDownloadRecordTest",
+     "staleDownloadCannotOwnReplacementOrItsStage"),
+    ("com.sensareth.roamglyph.updates.UpdateDownloadRecordTest",
+     "cleanupRequiresSafeExpectedFileName"),
+    ("com.sensareth.roamglyph.map.FogTileQueuePriorityTest",
+     "staleCompletionCannotReleaseNewEpochPendingKey"),
+}
 
 
 def require(condition, message):

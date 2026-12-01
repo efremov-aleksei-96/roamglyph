@@ -38,6 +38,13 @@ final class FogTileQueuePriority {
         return count;
     }
 
+    /** A completion from an obsolete coverage generation owns no current key. */
+    static boolean releaseCompleted(Set<FogWorldTileScheme.Key> pending,
+                                    FogWorldTileScheme.Key key,
+                                    int jobEpoch, int currentEpoch) {
+        return jobEpoch == currentEpoch && pending.remove(key);
+    }
+
     /** Never withhold on-screen work to generate off-screen halo tiles. */
     static boolean deferPrefetch(boolean enabled, boolean visibleMissing,
                                  boolean isVisible) {

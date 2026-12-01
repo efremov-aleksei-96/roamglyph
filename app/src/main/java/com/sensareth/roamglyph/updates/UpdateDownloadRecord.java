@@ -24,9 +24,26 @@ final class UpdateDownloadRecord {
 
     boolean isValid() {
         return id >= 0L && code > 0
-                && DevelopmentReleasePolicy.versionCode(tag) == code
-                && DevelopmentReleasePolicy.isExpectedApk(tag, name)
+                && hasExpectedName()
                 && DevelopmentReleasePolicy.isTrustedAssetUrl(url)
                 && digest != null && digest.matches("[0-9a-f]{64}");
     }
+
+    boolean hasExpectedName() {
+        return code > 0 && DevelopmentReleasePolicy.versionCode(tag) == code
+                && DevelopmentReleasePolicy.isExpectedApk(tag, name);
+    }
+
+    boolean isCurrent(UpdateDownloadRecord current) {
+        return current != null && id == current.id;
+    }
+
+    String stagingPrefix() {
+        return "roamglyph-verified-" + id + "-";
+    }
+
+    boolean ownsStage(String fileName) {
+        return fileName.startsWith(stagingPrefix()) && fileName.endsWith(".apk");
+    }
+
 }

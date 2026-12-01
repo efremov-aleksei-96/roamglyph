@@ -25,6 +25,8 @@ import java.util.Collections;
 import java.util.ArrayList;
 import java.util.List;
 import java.io.File;
+import java.io.StringReader;
+import android.util.JsonReader;
 import java.nio.file.Files;
 import java.nio.charset.StandardCharsets;
 
@@ -275,6 +277,33 @@ public final class BackupTransactionTest {
             exportWriting.countDown();
             writer.shutdownNow();
             assertTrue(writer.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+
+    @Test public void rejectsDuplicateFieldsInsideBackupRecords() throws Exception {
+        try (JsonReader reader = new JsonReader(new StringReader(
+                "{\"h3\":\"first\",\"h3\":\"second\"}"))) {
+            assertThrows(IOException.class, () -> BackupManager.readVisitedCell(reader, null));
+        }
+        try (JsonReader reader = new JsonReader(new StringReader(
+                "{\"session_id\":\"first\",\"session_id\":\"second\",\"started_at_ms\":1}"))) {
+            assertThrows(IOException.class, () -> BackupManager.readSession(reader, false));
+        }
+        try (JsonReader reader = new JsonReader(new StringReader(
+                "{\"point_id\":\"p\",\"session_id\":\"s\",\"timestamp_ms\":1,"
+                + "\"latitude\":0,\"latitude\":1,\"longitude\":0}"))) {
+            assertThrows(IOException.class, () -> BackupManager.readGpsPoint(reader));
+        }
+        try (JsonReader reader = new JsonReader(new StringReader(
+                "{\"discovery_id\":\"d\",\"name\":\"first\",\"name\":\"second\","
+                + "\"category\":\"c\",\"latitude\":0,\"longitude\":0,\"h3\":\"cell\"}"))) {
+            assertThrows(IOException.class, () -> BackupManager.readDiscovery(reader));
+        }
+        // Unknown unique fields remain forward-compatible.
+        try (JsonReader reader = new JsonReader(new StringReader(
+                "{\"h3\":\"cell\",\"future_field\":true}"))) {
+            assertEquals("cell", BackupManager.readVisitedCell(reader, null).h3);
         }
     }
 
