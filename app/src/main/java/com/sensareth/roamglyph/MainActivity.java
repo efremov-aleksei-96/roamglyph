@@ -239,10 +239,9 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
     private final BroadcastReceiver trackingReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            tracking = intent.getBooleanExtra(
-                    TrackingService.EXTRA_TRACKING,
-                    store.isTrackingActive()
-            );
+            // A queued broadcast may describe a command that has already
+            // been superseded. The service owns the current durable state.
+            tracking = store.isTrackingActive();
             locationEnabled = intent.getBooleanExtra(
                     TrackingService.EXTRA_LOCATION_ENABLED,
                     isSystemLocationEnabled()
@@ -1192,24 +1191,38 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
     private void startTracking() {
         if (tracking) return;
 
-        tracking = true;
-        store.setTrackingActive(true);
-        updateUi(true);
-        gpsText.setText(R.string.location_starting);
+        if (requestTrackingStart(TrackingService.ACTION_START)) {
+            tracking = true;
+            updateUi(true);
+            gpsText.setText(R.string.location_starting);
+        }
+    }
 
-        Intent service = new Intent(this, TrackingService.class)
-                .setAction(TrackingService.ACTION_START);
-        ContextCompat.startForegroundService(this, service);
+    private boolean requestTrackingStart(String action) {
+        try {
+            Intent service = new Intent(this, TrackingService.class).setAction(action);
+            ContextCompat.startForegroundService(this, service);
+            return true;
+        } catch (RuntimeException error) {
+            tracking = store.isTrackingActive();
+            updateUi(false);
+            gpsText.setText(R.string.location_error);
+            return false;
+        }
     }
 
     private void stopTracking() {
-        tracking = false;
-        store.setTrackingActive(false);
-        updateUi(true);
-
-        Intent service = new Intent(this, TrackingService.class)
-                .setAction(TrackingService.ACTION_STOP);
-        startService(service);
+        try {
+            Intent service = new Intent(this, TrackingService.class)
+                    .setAction(TrackingService.ACTION_STOP);
+            startService(service);
+            tracking = false;
+            updateUi(true);
+        } catch (RuntimeException error) {
+            tracking = store.isTrackingActive();
+            updateUi(false);
+            gpsText.setText(R.string.location_error);
+        }
     }
 
     /**
@@ -2573,10 +2586,8 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
         updateUi(true);
         requestDiscoveryScan();
 
-        if (tracking && hasLocationPermission() && locationEnabled) {
-            Intent service = new Intent(this, TrackingService.class)
-                    .setAction(TrackingService.ACTION_START);
-            ContextCompat.startForegroundService(this, service);
+        if (tracking && hasLocationPermission()) {
+            requestTrackingStart(TrackingService.ACTION_RESUME);
         }
     }
 

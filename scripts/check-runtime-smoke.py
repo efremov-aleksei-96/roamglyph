@@ -71,6 +71,17 @@ REQUIRED_UNIT |= {
 }
 
 
+REQUIRED_UNIT |= {
+    ("com.sensareth.roamglyph.TrackingRunTest", name)
+    for name in (
+        "stopBeforeInitializationClosesOldRunBeforeNewStart",
+        "destroyedRunDrainsOnlyPreviouslySubmittedWorkWithoutInventingEnd",
+        "failedOrAbsentInitializationNeverWritesOrClosesUnknownSession",
+        "duplicateStopCannotCloseOrCompleteTwice",
+    )
+}
+
+
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)

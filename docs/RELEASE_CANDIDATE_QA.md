@@ -36,7 +36,7 @@ matrix or exact restored counts. Those remain required below.
 | Background GPS | Start, turn screen off, move 500 m | H3 cells accumulate while foreground service stays active |
 | Bicycle | Ride at varying speeds, including hill climbs | Reasonable route with no systematic false reveals |
 | Accuracy | Temporarily obstruct GPS / go indoors | Poor fixes do not produce remote clusters |
-| Location toggle | Disable Android Location; re-enable later | UI shows `Location disabled`, then resumes |
+| Location toggle | Disable Android Location; re-enable later, including while Activity is backgrounded | UI shows `Location disabled`; tracking resumes fixes without a new Start |
 | Fog (dev.24 physical acceptance) | Quickly pan left/right twice across the same explored route, then pinch to city and street zoom | Smoothly registered world tiles; no newly exposed unvisited land, no rectangular cuts or H3-staircase glare, no repeatable UI stalls after cache warmup |
 | Dense-coverage overview (dev.29 Pixel regression) | With 29,831+ res-13 cells, zoom out around Yerevan from z14 to z12.8, wait, pan away and return; repeat with tracking on and off | Exact already visited routes remain visible after tiles load; no permanently dark city blocks, no falsely revealed roads, no need to toggle Fog/restart |
 | Zoom accuracy | Compare a thin discovered trail at street/city/country zoom | Never expand partial H3 parents; visited area gets smaller in screen pixels as expected and can become subpixel |
@@ -66,6 +66,7 @@ matrix or exact restored counts. Those remain required below.
 | Offline map deletion | Remove local PMTiles file | Reverts to online safely; no history deleted |
 | Battery/process | Run a typical extended ride | No unexpected exit, repeated freezes, or unusual battery drain |
 | Restart | Force-close/open while recording; stop from notification | Recoverable state; stopping terminates foreground tracking |
+| Rapid tracking commands | Start, immediately Stop, then Start again before the first session initialization or close completes; repeat Stop from notification | Earlier queued fixes stay with their original session; no post-stop callback enters the new session, old close cannot stop the new run, final Stop closes the right session |
 
 ## Renderer V2 prototype (dev.30)
 
@@ -112,6 +113,9 @@ GitHub Actions must pass on the **exact release candidate head**:
 - AOSP Activity launch + HistoryActivity launch.
 
 These automated checks do **not** guarantee runtime behavior on a physical device.
+The serial tracking-queue regressions cover command ordering, delayed initialization,
+failed initialization, duplicate Stop and abandonment without a fabricated end.
+They do not qualify Android service callbacks or real provider availability changes.
 
 ## Before pushing the stable tag
 

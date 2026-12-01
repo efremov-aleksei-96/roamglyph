@@ -59,8 +59,10 @@ public final class VisitedStore {
         return prefs.getBoolean(KEY_TRACKING_ACTIVE, false);
     }
 
-    public void setTrackingActive(boolean active) {
-        prefs.edit().putBoolean(KEY_TRACKING_ACTIVE, active).apply();
+    // The service is the sole owner of the durable run state.
+    public void setTrackingSession(boolean active, @Nullable String sessionId) {
+        prefs.edit().putBoolean(KEY_TRACKING_ACTIVE, active)
+                .putString(KEY_ACTIVE_SESSION_ID, sessionId).apply();
     }
 
     @Nullable
@@ -71,10 +73,6 @@ public final class VisitedStore {
 
     public void setActiveSessionId(String sessionId) {
         prefs.edit().putString(KEY_ACTIVE_SESSION_ID, sessionId).apply();
-    }
-
-    public void clearActiveSessionId() {
-        prefs.edit().remove(KEY_ACTIVE_SESSION_ID).apply();
     }
 
     public int getVisitedCountCache() {
