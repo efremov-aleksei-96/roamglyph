@@ -70,7 +70,8 @@ public final class FogGpsCorridors {
             }
             if (previous != null && previous.session.equals(current.session)
                     && current.time >= previous.time
-                    && current.time - previous.time <= MAX_GAP_MS) {
+                    && current.time - previous.time <= MAX_GAP_MS
+                    && FogWorldTileScheme.isLocalLongitudeEdge(previous.lng, current.lng)) {
                 // Check the same tile-intersection rectangle BEFORE doing
                 // expensive trigonometric distance calculations for old GPS
                 // segments nowhere near the current visible geography.

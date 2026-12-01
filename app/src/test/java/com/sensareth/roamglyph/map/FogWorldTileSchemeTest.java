@@ -150,4 +150,22 @@ public final class FogWorldTileSchemeTest {
         assertTrue(FogWorldTileScheme.covering(
                 40.2, -179.8, 40.1, 179.8, 16, 1, 34).isEmpty());
     }
+
+    @Test public void narrowWideViewportCountsAllTilesBeforeBudgeting() {
+        double north = 40.180001, south = 40.18, west = 10, east = 100;
+        assertTrue(FogWorldTileScheme.visibleTileCount(north, east, south, west, 20) > 600);
+        int z = FogWorldTileScheme.budgetedZoom(north, east, south, west, 20, 96);
+        assertTrue(z < 20);
+        long expected = FogWorldTileScheme.visibleTileCount(north, east, south, west, z);
+        assertTrue(expected > 0 && expected <= 96);
+        assertEquals(expected, FogWorldTileScheme.covering(north, east, south, west, z, 0, 96).size());
+    }
+
+    @Test public void planarGpsEdgesNeverCrossLongitudeSeam() {
+        assertTrue(FogWorldTileScheme.isLocalLongitudeEdge(44.5, 44.5001));
+        assertFalse(FogWorldTileScheme.isLocalLongitudeEdge(179.9999, -179.9999));
+        assertFalse(FogWorldTileScheme.isLocalLongitudeEdge(-180, 180));
+        assertFalse(FogWorldTileScheme.isLocalLongitudeEdge(Double.NaN, 0));
+    }
+
 }

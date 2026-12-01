@@ -1,6 +1,10 @@
 package com.sensareth.roamglyph.map;
 
 import org.junit.Test;
+import com.uber.h3core.H3Core;
+import com.uber.h3core.util.LatLng;
+import java.util.Arrays;
+import java.util.Collections;
 
 import java.util.HashSet;
 import java.util.List;
@@ -72,4 +76,32 @@ public class ViewportOverlayBuilderTest {
         assertEquals(0, ViewportOverlayBuilder.Result.dark().polygons.size());
         assertEquals(0, ViewportOverlayBuilder.Result.dark().exactCellCount);
     }
+
+    @Test public void legacyCoarseCellsNeverBecomeExactGeometry() throws Exception {
+        H3Core h3 = H3Core.newInstance();
+        String exact = h3.latLngToCellAddress(0, 0, 13);
+        String coarse = h3.latLngToCellAddress(0, 0, 12);
+        String fine = h3.latLngToCellAddress(0, 0, 14);
+        ExplorationCoverageIndex index = new ExplorationCoverageIndex();
+        index.replaceAll(Arrays.asList(exact, coarse, fine, "invalid"));
+        assertEquals(Collections.singleton(exact),
+                index.cellsInBounds(h3, 13, 1, 1, -1, -1, 100));
+        String second = h3.latLngToCellAddress(0.001, 0, 13);
+        index.addAll(h3, Arrays.asList(second, h3.latLngToCellAddress(0.001, 0, 11)));
+        assertEquals(new HashSet<>(Arrays.asList(exact, second)),
+                index.cellsInBounds(h3, 13, 1, 1, -1, -1, 100));
+    }
+
+    @Test public void seamCrossingPolygonAndInvalidHoleFailDark() {
+        List<LatLng> ordinary = Arrays.asList(new LatLng(0, 44),
+                new LatLng(0.001, 44), new LatLng(0, 44.001));
+        List<LatLng> seam = Arrays.asList(new LatLng(0, 179.9999),
+                new LatLng(0.001, -179.9999), new LatLng(0, -179.9998));
+        assertTrue(ViewportOverlayBuilder.canProjectPolygon(Collections.singletonList(ordinary)));
+        assertFalse(ViewportOverlayBuilder.canProjectPolygon(Collections.singletonList(seam)));
+        assertFalse(ViewportOverlayBuilder.canProjectPolygon(Arrays.asList(ordinary, seam)));
+        assertFalse(ViewportOverlayBuilder.canProjectPolygon(Arrays.asList(ordinary,
+                Collections.singletonList(new LatLng(0, 44)))));
+    }
+
 }

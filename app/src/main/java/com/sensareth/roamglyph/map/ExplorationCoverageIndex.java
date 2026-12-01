@@ -52,7 +52,7 @@ public final class ExplorationCoverageIndex {
 
         Map<Long, List<CellCenter>> exactSpatial = spatialCache.get(SOURCE_RESOLUTION);
         if (exactSpatial != null) {
-            for (String cell : added) indexCell(h3, exactSpatial, cell);
+            for (String cell : added) indexCell(h3, exactSpatial, cell, SOURCE_RESOLUTION);
         }
 
         for (Map.Entry<Integer, Set<String>> entry : parentCache.entrySet()) {
@@ -64,7 +64,7 @@ public final class ExplorationCoverageIndex {
                 try {
                     String parent = h3.cellToParentAddress(cell, resolution);
                     if (parents.add(parent) && spatial != null) {
-                        indexCell(h3, spatial, parent);
+                        indexCell(h3, spatial, parent, resolution);
                     }
                 } catch (RuntimeException ignored) {
                     // Corrupt imported cells must not break the map.
@@ -112,7 +112,7 @@ public final class ExplorationCoverageIndex {
         if (spatial == null) {
             spatial = new HashMap<>();
             for (String cell : cellsAtResolution(h3, resolution)) {
-                indexCell(h3, spatial, cell);
+                indexCell(h3, spatial, cell, resolution);
             }
             spatialCache.put(resolution, spatial);
             trimCache();
@@ -170,9 +170,13 @@ public final class ExplorationCoverageIndex {
     private static void indexCell(
             H3Core h3,
             Map<Long, List<CellCenter>> target,
-            String cell
+            String cell,
+            int resolution
     ) {
         try {
+            // Older imports/legacy storage may contain valid H3 indexes at
+            // the wrong resolution. Never turn them into exact coverage.
+            if (!h3.isValidCell(cell) || h3.getResolution(cell) != resolution) return;
             LatLng location = h3.cellToLatLng(cell);
             long key = bucketKey(
                     bucketCoordinate(location.lat),

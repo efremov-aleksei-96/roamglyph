@@ -627,6 +627,7 @@ public final class FogOverlayView extends View {
         exact.setFillType(Path.FillType.EVEN_ODD);
         for (List<List<LatLng>> polygon : result.polygons) {
             if (cancelled(job)) return null;
+            if (!ViewportOverlayBuilder.canProjectPolygon(polygon)) continue;
             for (List<LatLng> ring : polygon) {
                 if (ring.size() < 3) continue;
                 Path ringPath = new Path();

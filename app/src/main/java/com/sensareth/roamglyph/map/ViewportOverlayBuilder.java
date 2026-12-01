@@ -87,6 +87,26 @@ public final class ViewportOverlayBuilder {
         }
     }
 
+    // The raster projection is not longitude-wrapped. Reject the entire
+    // polygon (including its holes) if it crosses the unsupported seam.
+    // Never fill a long planar edge through unvisited geography.
+    static boolean canProjectPolygon(List<List<LatLng>> polygon) {
+        if (polygon.isEmpty()) return false;
+        double west = 180.0, east = -180.0;
+        for (List<LatLng> ring : polygon) {
+            if (ring.size() < 3) return false;
+            for (LatLng point : ring) {
+                if (!Double.isFinite(point.lat) || !Double.isFinite(point.lng)
+                        || Math.abs(point.lat) > 90.0 || Math.abs(point.lng) > 180.0) {
+                    return false;
+                }
+                west = Math.min(west, point.lng);
+                east = Math.max(east, point.lng);
+            }
+        }
+        return east - west <= 180.0;
+    }
+
     /** A pure-Java, exactly-once partition of the authoritative H3 cells. */
     static List<Set<String>> spatialBatches(@NonNull Set<String> cells) {
         List<String> ordered = new ArrayList<>(cells);

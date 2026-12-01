@@ -58,6 +58,18 @@ REQUIRED_UNIT |= {
 }
 
 
+REQUIRED_UNIT |= {
+    ("com.sensareth.roamglyph.map.FogWorldTileSchemeTest",
+     "narrowWideViewportCountsAllTilesBeforeBudgeting"),
+    ("com.sensareth.roamglyph.map.FogWorldTileSchemeTest",
+     "planarGpsEdgesNeverCrossLongitudeSeam"),
+    ("com.sensareth.roamglyph.map.ViewportOverlayBuilderTest",
+     "legacyCoarseCellsNeverBecomeExactGeometry"),
+    ("com.sensareth.roamglyph.map.ViewportOverlayBuilderTest",
+     "seamCrossingPolygonAndInvalidHoleFailDark"),
+}
+
+
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
