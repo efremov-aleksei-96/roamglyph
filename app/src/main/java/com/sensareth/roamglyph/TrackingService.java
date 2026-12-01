@@ -58,6 +58,15 @@ public final class TrackingService extends Service implements LocationListener {
     private ExecutorService dataExecutor;
     private H3Core h3;
     private boolean updatesStarted;
+    // Process-local confirmation, never restored from a backup or preferences.
+    private static volatile TrackingService historyOwner;
+    @Nullable private volatile String historySessionId;
+
+    @Nullable
+    public static String activeHistorySessionId() {
+        TrackingService owner = historyOwner;
+        return owner != null && owner.state.isTrackingActive() ? owner.historySessionId : null;
+    }
 
     @Override
     public void onCreate() {
@@ -74,6 +83,7 @@ public final class TrackingService extends Service implements LocationListener {
         }
 
         createNotificationChannel();
+        historyOwner = this;
     }
 
     @Override
@@ -107,6 +117,7 @@ public final class TrackingService extends Service implements LocationListener {
                     System.currentTimeMillis()
             );
             state.setActiveSessionId(sessionId);
+            historySessionId = sessionId;
 
             int total = repository.countVisitedCells();
             state.setVisitedCountCache(total);
@@ -196,6 +207,7 @@ public final class TrackingService extends Service implements LocationListener {
             state.setActiveSessionId(sessionId);
         }
 
+        historySessionId = sessionId;
         TrackingResult result = repository.recordLocation(sessionId, location, h3);
         state.setVisitedCountCache(result.totalVisitedCells);
 
@@ -298,6 +310,7 @@ public final class TrackingService extends Service implements LocationListener {
 
         updatesStarted = false;
         state.setTrackingActive(false);
+        historySessionId = null;
         String sessionId = state.getActiveSessionId();
 
         broadcastState(null, true, false, null);
@@ -404,6 +417,8 @@ public final class TrackingService extends Service implements LocationListener {
 
     @Override
     public void onDestroy() {
+        if (historyOwner == this) historyOwner = null;
+        historySessionId = null;
         try {
             locationManager.removeUpdates(this);
         } catch (SecurityException ignored) {

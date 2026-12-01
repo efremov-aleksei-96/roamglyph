@@ -50,4 +50,18 @@ public final class SessionEntity {
         this.newCells = newCells;
         this.source = source;
     }
+
+    /** Only a confirmed live local session may use the current time as its end. */
+    public boolean isActive(@Nullable String activeSessionId) {
+        return endedAtMs == null && "local".equals(source)
+                && sessionId.equals(activeSessionId);
+    }
+
+    @Nullable
+    public Long knownDurationMs(long nowMs, @Nullable String activeSessionId) {
+        if (endedAtMs != null) return Math.max(0L, endedAtMs - startedAtMs);
+        if (isActive(activeSessionId)) return Math.max(0L, nowMs - startedAtMs);
+        return null;
+    }
+
 }

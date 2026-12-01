@@ -90,6 +90,11 @@ Each item contains:
 
 Restored sessions are marked internally as imported so future competitive features
 can distinguish portable personal history from live-verified activity.
+An unknown end time remains null on restore and subsequent export. Only a local
+session confirmed by the running tracking service is considered in progress.
+Other open sessions have unknown duration; the known tracked-time total excludes
+them rather than accumulating time or inventing an end. Restored open sessions
+are not resumed for new GPS recording.
 
 ### gps_points
 

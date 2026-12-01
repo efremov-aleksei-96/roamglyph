@@ -20,6 +20,7 @@ REQUIRED = {
         "rejectsAmbiguousBackupDocuments",
         "gpxUsesOneSnapshotAcrossPages",
         "rejectsDuplicateFieldsInsideBackupRecords",
+        "restoredOpenSessionsKeepUnknownEndAndNeverAccumulateTime",
     )
 }
 

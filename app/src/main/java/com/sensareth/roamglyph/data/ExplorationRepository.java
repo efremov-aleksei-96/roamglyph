@@ -131,17 +131,18 @@ public final class ExplorationRepository {
         return dao.countSessions();
     }
 
-    public HistoryStatsSnapshot loadHistoryStats(int recentSessionLimit, long nowMs) {
-        return new HistoryStatsSnapshot(
+    public HistoryStatsSnapshot loadHistoryStats(int recentSessionLimit, long nowMs,
+                                                 @Nullable String activeSessionId) {
+        return database.runInTransaction(() -> new HistoryStatsSnapshot(
                 dao.countVisitedCells(),
                 dao.countDiscoveries(),
                 dao.countSessions(),
                 dao.countGpsPoints(),
                 dao.sumSessionDistanceMeters(),
                 dao.sumAcceptedPoints(),
-                dao.sumTrackedDurationMs(nowMs),
+                dao.sumTrackedDurationMs(nowMs, activeSessionId),
                 dao.loadRecentSessions(recentSessionLimit)
-        );
+        ));
     }
 
     public List<VisitedCellEntity> loadVisitedCellsPage(int limit, int offset) {
@@ -244,7 +245,7 @@ public final class ExplorationRepository {
     public String ensureSession(@Nullable String requestedSessionId, long nowMs) {
         if (requestedSessionId != null && !requestedSessionId.isBlank()) {
             SessionEntity existing = dao.getSession(requestedSessionId);
-            if (existing != null && existing.endedAtMs == null) {
+            if (existing != null && existing.isActive(requestedSessionId)) {
                 return requestedSessionId;
             }
         }

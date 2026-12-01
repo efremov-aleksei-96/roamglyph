@@ -32,6 +32,7 @@ import java.nio.charset.StandardCharsets;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
@@ -305,6 +306,53 @@ public final class BackupTransactionTest {
                 "{\"h3\":\"cell\",\"future_field\":true}"))) {
             assertEquals("cell", BackupManager.readVisitedCell(reader, null).h3);
         }
+    }
+
+
+    @Test public void restoredOpenSessionsKeepUnknownEndAndNeverAccumulateTime() throws Exception {
+        SessionEntity imported;
+        try (JsonReader reader = new JsonReader(new StringReader(
+                "{\"session_id\":\"restored\",\"started_at_ms\":1000,"
+                + "\"ended_at_ms\":null,\"distance_m\":123.5,\"accepted_points\":2,"
+                + "\"new_cells\":7,\"source\":\"local\"}"))) {
+            imported = BackupManager.readSession(reader, true);
+        }
+        SessionEntity interrupted = new SessionEntity(
+                "interrupted", 1000L, null, 0, 0, 0, "local");
+        SessionEntity active = new SessionEntity(
+                "live", 1000L, null, 0, 0, 0, "local");
+        repository.importSessions(java.util.Arrays.asList(imported, interrupted, active));
+
+        assertNull(imported.endedAtMs);
+        assertNull(imported.knownDurationMs(11_000L, "restored"));
+        assertFalse(imported.isActive("restored"));
+        assertNull(interrupted.knownDurationMs(11_000L, "live"));
+        assertTrue(active.isActive("live"));
+        assertEquals(Long.valueOf(10_000L), active.knownDurationMs(11_000L, "live"));
+        assertEquals(1000L, repository.loadHistoryStats(10, 11_000L, null).trackedDurationMs);
+        assertEquals(1000L, repository.loadHistoryStats(10, 99_000L, "restored").trackedDurationMs);
+        assertEquals(11_000L, repository.loadHistoryStats(10, 11_000L, "live").trackedDurationMs);
+
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        BackupManager.exportBackup(bytes, repository);
+        org.json.JSONArray sessions = new JSONObject(bytes.toString("UTF-8"))
+                .getJSONArray("sessions");
+        JSONObject restored = null;
+        for (int j = 0; j < sessions.length(); j++) {
+            JSONObject item = sessions.getJSONObject(j);
+            if ("restored".equals(item.getString("session_id"))) restored = item;
+        }
+        assertTrue(restored != null);
+        assertTrue(restored.has("ended_at_ms") && restored.isNull("ended_at_ms"));
+        assertEquals(1000L, restored.getLong("started_at_ms"));
+        assertEquals(123.5, restored.getDouble("distance_m"), 0.0);
+        assertEquals(2L, restored.getLong("accepted_points"));
+        assertEquals(7L, restored.getLong("new_cells"));
+
+        assertEquals("live", repository.ensureSession("live", 12_000L));
+        assertFalse("restored".equals(repository.ensureSession("restored", 12_000L)));
+        assertEquals(5, repository.countSessions());
+        assertEquals(1000L, repository.loadHistoryStats(10, 99_000L, null).trackedDurationMs);
     }
 
 }

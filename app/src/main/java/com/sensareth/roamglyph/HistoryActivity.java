@@ -15,6 +15,7 @@ import android.widget.TextView;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.sensareth.roamglyph.data.ExplorationRepository;
@@ -150,11 +151,11 @@ public final class HistoryActivity extends AppCompatActivity {
         progress.setVisibility(View.VISIBLE);
         executor.execute(() -> {
             try {
+                long nowMs = System.currentTimeMillis();
+                String activeSessionId = TrackingService.activeHistorySessionId();
                 HistoryStatsSnapshot snapshot = repository.loadHistoryStats(
-                        RECENT_SESSION_LIMIT,
-                        System.currentTimeMillis()
-                );
-                runOnUiThread(() -> render(snapshot));
+                        RECENT_SESSION_LIMIT, nowMs, activeSessionId);
+                runOnUiThread(() -> render(snapshot, nowMs, activeSessionId));
             } catch (RuntimeException error) {
                 runOnUiThread(() -> {
                     progress.setVisibility(View.GONE);
@@ -167,7 +168,8 @@ public final class HistoryActivity extends AppCompatActivity {
         });
     }
 
-    private void render(@NonNull HistoryStatsSnapshot snapshot) {
+    private void render(@NonNull HistoryStatsSnapshot snapshot, long nowMs,
+                        @Nullable String activeSessionId) {
         if (isDestroyed()) return;
 
         progress.setVisibility(View.GONE);
@@ -228,7 +230,6 @@ public final class HistoryActivity extends AppCompatActivity {
             return;
         }
 
-        long nowMs = System.currentTimeMillis();
         DateFormat dateFormat = DateFormat.getDateTimeInstance(
                 DateFormat.MEDIUM,
                 DateFormat.SHORT,
@@ -236,7 +237,7 @@ public final class HistoryActivity extends AppCompatActivity {
         );
 
         for (SessionEntity session : snapshot.recentSessions) {
-            content.addView(sessionCard(session, dateFormat, nowMs));
+            content.addView(sessionCard(session, dateFormat, nowMs, activeSessionId));
         }
     }
 
@@ -244,10 +245,11 @@ public final class HistoryActivity extends AppCompatActivity {
     private LinearLayout sessionCard(
             @NonNull SessionEntity session,
             @NonNull DateFormat dateFormat,
-            long nowMs
+            long nowMs,
+            @Nullable String activeSessionId
     ) {
         LinearLayout card = card();
-        card.setOnClickListener(v -> showSessionDetails(session, dateFormat, nowMs));
+        card.setOnClickListener(v -> showSessionDetails(session, dateFormat, nowMs, activeSessionId));
 
         TextView date = new TextView(this);
         date.setText(dateFormat.format(new Date(session.startedAtMs)));
@@ -256,15 +258,16 @@ public final class HistoryActivity extends AppCompatActivity {
         date.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         card.addView(date);
 
-        long endMs = session.endedAtMs == null ? nowMs : session.endedAtMs;
-        long durationMs = Math.max(0L, endMs - session.startedAtMs);
+        Long durationMs = session.knownDurationMs(nowMs, activeSessionId);
+        String duration = durationMs == null ? getString(R.string.history_unknown_duration)
+                : HistoryFormatter.duration(durationMs);
 
         TextView summary = bodyText();
         summary.setPadding(0, dp(6), 0, 0);
         summary.setText(getString(
                 R.string.history_session_summary,
                 HistoryFormatter.distance(session.distanceM, Locale.getDefault()),
-                HistoryFormatter.duration(durationMs),
+                duration,
                 session.newCells
         ));
         card.addView(summary);
@@ -272,9 +275,9 @@ public final class HistoryActivity extends AppCompatActivity {
         TextView details = mutedText();
         details.setPadding(0, dp(4), 0, 0);
         details.setText(getString(
-                session.endedAtMs == null
-                        ? R.string.history_session_active
-                        : R.string.history_session_complete,
+                session.endedAtMs != null ? R.string.history_session_complete
+                        : session.isActive(activeSessionId) ? R.string.history_session_active
+                        : R.string.history_session_unknown_end,
                 session.acceptedPoints
         ));
         card.addView(details);
@@ -291,19 +294,22 @@ public final class HistoryActivity extends AppCompatActivity {
     private void showSessionDetails(
             @NonNull SessionEntity session,
             @NonNull DateFormat dateFormat,
-            long nowMs
+            long nowMs,
+            @Nullable String activeSessionId
     ) {
-        long endMs = session.endedAtMs == null ? nowMs : session.endedAtMs;
-        long durationMs = Math.max(0L, endMs - session.startedAtMs);
+        Long durationMs = session.knownDurationMs(nowMs, activeSessionId);
+        String duration = durationMs == null ? getString(R.string.history_unknown_duration)
+                : HistoryFormatter.duration(durationMs);
 
-        String ended = session.endedAtMs == null
-                ? getString(R.string.history_in_progress)
-                : dateFormat.format(new Date(session.endedAtMs));
+        String ended = session.endedAtMs != null
+                ? dateFormat.format(new Date(session.endedAtMs))
+                : getString(session.isActive(activeSessionId)
+                        ? R.string.history_in_progress : R.string.history_unknown_end);
 
         String message = getString(
                 R.string.history_session_details,
                 ended,
-                HistoryFormatter.duration(durationMs),
+                duration,
                 HistoryFormatter.distance(session.distanceM, Locale.getDefault()),
                 session.newCells,
                 session.acceptedPoints,
