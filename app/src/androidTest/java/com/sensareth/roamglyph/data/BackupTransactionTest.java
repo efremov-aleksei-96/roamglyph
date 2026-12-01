@@ -10,6 +10,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import org.json.JSONObject;
+import com.sensareth.roamglyph.history.GpxExporter;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -21,10 +22,16 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.Collections;
+import java.util.ArrayList;
+import java.util.List;
+import java.io.File;
+import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
 
 @RunWith(AndroidJUnit4.class)
@@ -179,6 +186,96 @@ public final class BackupTransactionTest {
         insert("after-failure");
         assertEquals(2, repository.countSessions());
         assertEquals(2, repository.countVisitedCells());
+    }
+
+
+    @Test public void rejectsAmbiguousBackupDocuments() throws Exception {
+        String valid = "{\"format\":\"roamglyph-backup\",\"version\":3,"
+                + "\"h3_resolution\":13,\"visited_cells\":[],\"sessions\":[],"
+                + "\"gps_points\":[],\"discoveries\":[]}";
+        File file = File.createTempFile("backup-header-test-", ".json",
+                InstrumentationRegistry.getInstrumentation().getTargetContext().getCacheDir());
+        try {
+            Files.write(file.toPath(), valid.getBytes(StandardCharsets.UTF_8));
+            assertEquals(3, BackupManager.readHeader(file).version);
+            for (String malformed : new String[]{
+                    valid.replace("\"version\":3", "\"version\":2,\"version\":3"),
+                    valid.replace("\"sessions\":[]", "\"sessions\":[],\"sessions\":[]"),
+                    valid + "{}"
+            }) {
+                Files.write(file.toPath(), malformed.getBytes(StandardCharsets.UTF_8));
+                assertThrows(IOException.class, () -> BackupManager.readHeader(file));
+            }
+            assertOriginalOnly();
+        } finally {
+            Files.deleteIfExists(file.toPath());
+        }
+    }
+
+    private GpsPointEntity syntheticPoint(String id, long time, boolean accepted) {
+        return new GpsPointEntity(id, "existing", time, 0, 0, 5f,
+                null, null, "synthetic", accepted, accepted ? "synthetic-cell" : null,
+                accepted ? null : "accuracy");
+    }
+
+    @Test public void gpxUsesOneSnapshotAcrossPages() throws Exception {
+        List<GpsPointEntity> points = new ArrayList<>();
+        for (int i = 0; i < 1001; i++) {
+            points.add(syntheticPoint("p" + i, 1000L + i, true));
+        }
+        points.add(syntheticPoint("rejected", 1500L, false));
+        points.add(syntheticPoint("future", 3001L, true));
+        repository.importGpsPoints(points);
+
+        ExecutorService writer = Executors.newSingleThreadExecutor();
+        CountDownLatch exportWriting = new CountDownLatch(1);
+        CountDownLatch writerStarted = new CountDownLatch(1);
+        AtomicBoolean observedTransaction = new AtomicBoolean(false);
+        Future<?> concurrent = writer.submit(() -> {
+            try {
+                if (!exportWriting.await(10, TimeUnit.SECONDS)) {
+                    throw new AssertionError("GPX did not write");
+                }
+                writerStarted.countDown();
+                repository.importGpsPoints(Collections.singletonList(
+                        syntheticPoint("concurrent", 999L, true)));
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(error);
+            }
+        });
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream() {
+            @Override public synchronized void write(byte[] data, int offset, int length) {
+                if (observedTransaction.compareAndSet(false, true)) {
+                    assertTrue("GPX must hold one Room transaction", database.inTransaction());
+                    exportWriting.countDown();
+                    try {
+                        assertTrue(writerStarted.await(10, TimeUnit.SECONDS));
+                    } catch (InterruptedException error) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(error);
+                    }
+                }
+                super.write(data, offset, length);
+            }
+        };
+        try {
+            GpxExporter.ExportResult result = GpxExporter.exportSession(
+                    bytes, repository, repository.loadSessions().get(0), 3000L, "Synthetic");
+            concurrent.get(10, TimeUnit.SECONDS);
+            assertTrue(observedTransaction.get());
+            assertFalse(database.inTransaction());
+            assertEquals(1001L, result.points);
+            assertEquals(1, result.segments);
+            String gpx = bytes.toString("UTF-8");
+            assertEquals(1001, gpx.split("<trkpt ", -1).length - 1);
+            assertTrue(gpx.endsWith("</gpx>\n"));
+            assertEquals(1002L, repository.countAcceptedGpsPointsForSession("existing", 3000L));
+        } finally {
+            exportWriting.countDown();
+            writer.shutdownNow();
+            assertTrue(writer.awaitTermination(10, TimeUnit.SECONDS));
+        }
     }
 
 }

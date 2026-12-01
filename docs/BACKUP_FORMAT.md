@@ -116,13 +116,18 @@ or failure. After abrupt process termination a private cache file may remain
 until Android clears the cache. A provider-side write failure can leave an
 incomplete destination; the app reports failure rather than a successful backup.
 
+GPX export likewise reads accepted session points from one database snapshot,
+with the existing timestamp cutoff, and stages the output before copying to the
+document provider. GPX remains a route export, not a complete backup.
+
 ## Import safety
 
 Before importing version 2 or 3, Roamglyph performs a complete validation pass:
 
 - format/version/resolution are checked;
 - required arrays must exist;
-- H3 values are validated;
+- H3 values are validated at resolution 13; accepted GPS point cells must match their coordinates;
+- duplicate top-level field names and trailing data are rejected;
 - coordinates and basic numeric ranges are validated;
 - duplicate session IDs are rejected;
 - every GPS point must reference a session present in the backup;

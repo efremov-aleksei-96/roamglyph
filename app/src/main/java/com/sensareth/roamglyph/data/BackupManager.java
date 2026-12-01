@@ -260,8 +260,8 @@ public final class BackupManager {
                             while (reader.hasNext()) {
                                 GpsPointEntity point = readGpsPoint(reader);
                                 pointSessionIds.add(point.sessionId);
-                                if (point.acceptedForExploration && point.h3 != null) {
-                                    validateCell(h3, point.h3);
+                                if (point.acceptedForExploration) {
+                                    validateAcceptedPointCell(h3, point);
                                 }
                             }
                             reader.endArray();
@@ -311,15 +311,19 @@ public final class BackupManager {
         return header;
     }
 
-    private static Header readHeader(File file) throws IOException {
+    static Header readHeader(File file) throws IOException {
         String format = null;
         int version = -1;
         int resolution = -1;
+        Set<String> fields = new HashSet<>();
 
         try (JsonReader reader = newReader(file)) {
             reader.beginObject();
             while (reader.hasNext()) {
                 String name = reader.nextName();
+                if (!fields.add(name)) {
+                    throw new IOException("Duplicate backup field: " + name);
+                }
                 switch (name) {
                     case "format":
                         format = reader.nextString();
@@ -335,6 +339,9 @@ public final class BackupManager {
                 }
             }
             reader.endObject();
+            if (reader.peek() != JsonToken.END_DOCUMENT) {
+                throw new IOException("Trailing data after backup document");
+            }
         } catch (IllegalStateException | NumberFormatException error) {
             throw new IOException("Malformed Roamglyph backup header", error);
         }
@@ -897,6 +904,21 @@ public final class BackupManager {
         }
     }
 
+    // Accepted points are recorded with their containing resolution-13 cell.
+    static void validateAcceptedPointCell(H3Core h3, GpsPointEntity point) throws IOException {
+        validateCell(h3, point.h3);
+        try {
+            synchronized (h3) {
+                if (!h3.latLngToCellAddress(point.latitude, point.longitude, H3_RESOLUTION)
+                        .equals(point.h3)) {
+                    throw new IOException("Accepted GPS point H3 does not match coordinates");
+                }
+            }
+        } catch (RuntimeException error) {
+            throw new IOException("Invalid GPS point H3", error);
+        }
+    }
+
     // Package-private for host-JVM H3 regression tests.
     static void validateCell(H3Core h3, String cell) throws IOException {
         if (cell == null || cell.isBlank()) throw new IOException("Blank H3 cell");
@@ -963,7 +985,7 @@ public final class BackupManager {
         return reader.nextString();
     }
 
-    private static final class Header {
+    static final class Header {
         final String format;
         final int version;
 

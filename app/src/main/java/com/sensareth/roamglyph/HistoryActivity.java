@@ -354,23 +354,34 @@ public final class HistoryActivity extends AppCompatActivity {
             long throughTimestampMs
     ) {
         executor.execute(() -> {
-            try (OutputStream output = getContentResolver().openOutputStream(uri)) {
-                if (output == null) {
-                    throw new IllegalStateException("No GPX output stream");
-                }
+            java.io.File snapshot = null;
+            try {
+                snapshot = java.io.File.createTempFile("roamglyph-gpx-", ".gpx", getCacheDir());
 
                 String label = new SimpleDateFormat(
                         "yyyy-MM-dd HH:mm",
                         Locale.getDefault()
                 ).format(new Date(session.startedAtMs));
 
-                GpxExporter.ExportResult result = GpxExporter.exportSession(
-                        output,
-                        repository,
-                        session,
-                        throughTimestampMs,
-                        getString(R.string.history_gpx_track_name, label)
-                );
+                GpxExporter.ExportResult result;
+                try (OutputStream output = new java.io.FileOutputStream(snapshot)) {
+                    result = GpxExporter.exportSession(
+                            output,
+                            repository,
+                            session,
+                            throughTimestampMs,
+                            getString(R.string.history_gpx_track_name, label)
+                    );
+                }
+                try (java.io.InputStream input = new java.io.FileInputStream(snapshot);
+                     OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
+                    if (output == null) throw new IllegalStateException("No GPX output stream");
+                    byte[] buffer = new byte[64 * 1024];
+                    int read;
+                    while ((read = input.read(buffer)) != -1) {
+                        output.write(buffer, 0, read);
+                    }
+                }
 
                 runOnUiThread(() -> {
                     if (isDestroyed()) return;
@@ -393,6 +404,11 @@ public final class HistoryActivity extends AppCompatActivity {
                             android.widget.Toast.LENGTH_LONG
                     ).show();
                 });
+            } finally {
+                if (snapshot != null) {
+                    //noinspection ResultOfMethodCallIgnored
+                    snapshot.delete();
+                }
             }
         });
     }

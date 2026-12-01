@@ -17,6 +17,8 @@ REQUIRED = {
         "successfulImportCommitsAndRemainsIdempotent",
         "exportUsesOneSnapshotAndCounts",
         "exportFailureReleasesTransaction",
+        "rejectsAmbiguousBackupDocuments",
+        "gpxUsesOneSnapshotAcrossPages",
     )
 }
 
@@ -26,6 +28,7 @@ REQUIRED_UNIT = {
         "acceptsValidResolution13Cell",
         "rejectsValidCellsAtOtherResolutions",
         "rejectsInvalidCellAddresses",
+        "acceptedPointCellMustMatchCoordinates",
     )
 }
 

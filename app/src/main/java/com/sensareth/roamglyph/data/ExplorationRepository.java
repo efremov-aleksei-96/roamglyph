@@ -38,12 +38,12 @@ public final class ExplorationRepository {
     }
 
     @FunctionalInterface
-    interface BackupOperation<T> {
+    public interface BackupOperation<T> {
         T run() throws IOException;
     }
 
     // One consistent database snapshot or atomic restore across all batches.
-    <T> T runBackupTransaction(BackupOperation<T> operation) throws IOException {
+    public <T> T runBackupTransaction(BackupOperation<T> operation) throws IOException {
         try {
             return database.runInTransaction(() -> {
                 try {

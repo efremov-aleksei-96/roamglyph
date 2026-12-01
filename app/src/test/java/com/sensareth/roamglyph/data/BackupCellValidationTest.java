@@ -31,4 +31,17 @@ public final class BackupCellValidationTest {
             assertThrows(IOException.class, () -> BackupManager.validateCell(h3, cell));
         }
     }
+
+    @Test public void acceptedPointCellMustMatchCoordinates() throws IOException {
+        String expected = h3.latLngToCellAddress(0, 0, 13);
+        String wrong = h3.latLngToCellAddress(1, 1, 13);
+        GpsPointEntity point = new GpsPointEntity("p", "s", 1000L,
+                0, 0, 5f, null, null, "synthetic", true, expected, null);
+        BackupManager.validateAcceptedPointCell(h3, point);
+        point.h3 = wrong;
+        assertThrows(IOException.class, () -> BackupManager.validateAcceptedPointCell(h3, point));
+        point.h3 = null;
+        assertThrows(IOException.class, () -> BackupManager.validateAcceptedPointCell(h3, point));
+    }
+
 }
