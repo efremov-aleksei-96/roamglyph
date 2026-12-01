@@ -11,6 +11,8 @@ import androidx.annotation.Nullable;
 
 import com.uber.h3core.H3Core;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -26,8 +28,34 @@ public final class ExplorationRepository {
     @Nullable private String lastAcceptedSessionId;
 
     public ExplorationRepository(Context context) {
-        database = RoamglyphDatabase.get(context);
+        this(RoamglyphDatabase.get(context));
+    }
+
+    // Package-private injection for isolated Room regression tests.
+    ExplorationRepository(RoamglyphDatabase database) {
+        this.database = database;
         dao = database.explorationDao();
+    }
+
+    @FunctionalInterface
+    interface ImportOperation<T> {
+        T run() throws IOException;
+    }
+
+    // A validated backup is one logical write, even when inserted in batches.
+    <T> T runAtomicImport(ImportOperation<T> operation) throws IOException {
+        try {
+            return database.runInTransaction(() -> {
+                try {
+                    return operation.run();
+                } catch (IOException error) {
+                    // Unchecked exception must escape Room to force rollback.
+                    throw new UncheckedIOException(error);
+                }
+            });
+        } catch (UncheckedIOException error) {
+            throw error.getCause();
+        }
     }
 
     public Set<String> loadVisitedCellIds() {

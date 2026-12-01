@@ -118,8 +118,11 @@ Before importing version 2 or 3, Roamglyph performs a complete validation pass:
 - version-3 discovery coordinates, H3 IDs, and coordinate-to-H3 correspondence are
   validated before restore.
 
-Only after validation does restore begin. Inserts use stable primary keys and
-conflict-ignore semantics, making repeated import idempotent.
+Only after validation does restore begin. All insert batches run in one Room
+transaction; a write or import exception rolls back that import without removing
+existing data. Inserts use stable primary keys and conflict-ignore semantics,
+making repeated import idempotent. Large imports still require sufficient local
+storage and may hold the database write transaction for a long time.
 
 ## Version 2 compatibility
 

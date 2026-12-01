@@ -8,13 +8,14 @@ Roamglyph-operated server.
 
 ## Status
 
-Development is currently paused. This README describes `main` at **0.5.0-dev.32**,
-not necessarily the latest published development APK. The target stable release
-is **0.5.0**.
+This source tree is the **0.5.0-dev.49** stabilization candidate; it does not
+identify the latest published development APK. The target stable release is
+**0.5.0**.
 
 Inside the application, open **⋮ → Check for updates**. In dev.26 and newer
 the app checks first-party public GitHub development prereleases automatically
-once per day while open (or on demand), can download the verified APK directly
+on resume, normally no more than once per 24 hours after a successful check
+(or on demand), can download the verified APK directly
 and launch Android's installer. **Android still requires user confirmation.**
 Each development version displays its source commit in **Version & Changelog**.
 The publicly downloadable test APKs also remain available under

@@ -157,32 +157,33 @@ public final class BackupManager {
             @NonNull H3Core h3
     ) throws IOException {
         Header header = validate(file, h3);
+        return repository.runAtomicImport(() -> {
+            if (LEGACY_FORMAT.equals(header.format)) {
+                return importLegacyV1(file, repository, h3);
+            }
 
-        if (LEGACY_FORMAT.equals(header.format)) {
-            return importLegacyV1(file, repository, h3);
-        }
+            if (!BACKUP_FORMAT.equals(header.format)
+                    || (header.version != PREVIOUS_BACKUP_VERSION
+                    && header.version != BACKUP_VERSION)) {
+                throw new IOException("Unsupported Roamglyph backup");
+            }
 
-        if (!BACKUP_FORMAT.equals(header.format)
-                || (header.version != PREVIOUS_BACKUP_VERSION
-                && header.version != BACKUP_VERSION)) {
-            throw new IOException("Unsupported Roamglyph backup");
-        }
+            int newCells = importV2Cells(file, repository);
+            int newSessions = importV2Sessions(file, repository);
+            long newPoints = importV2Points(file, repository);
+            int newDiscoveries = header.version >= 3
+                    ? importV3Discoveries(file, repository)
+                    : 0;
 
-        int newCells = importV2Cells(file, repository);
-        int newSessions = importV2Sessions(file, repository);
-        long newPoints = importV2Points(file, repository);
-        int newDiscoveries = header.version >= 3
-                ? importV3Discoveries(file, repository)
-                : 0;
-
-        return new ImportResult(
-                newCells,
-                repository.countVisitedCells(),
-                newSessions,
-                newPoints,
-                newDiscoveries,
-                0
-        );
+            return new ImportResult(
+                    newCells,
+                    repository.countVisitedCells(),
+                    newSessions,
+                    newPoints,
+                    newDiscoveries,
+                    0
+            );
+        });
     }
 
     private static Header validate(File file, H3Core h3) throws IOException {

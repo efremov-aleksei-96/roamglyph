@@ -70,8 +70,9 @@ android {
         applicationId = "com.sensareth.roamglyph"
         minSdk = 29
         targetSdk = 36
-        versionCode = 32
-        versionName = "0.5.0-dev.32+g$devRevision"
+        versionCode = 49
+        versionName = "0.5.0-dev.49+g$devRevision"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         javaCompileOptions {
             annotationProcessorOptions {
@@ -124,4 +125,6 @@ dependencies {
     annotationProcessor("androidx.room:room-compiler:2.8.5")
 
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }

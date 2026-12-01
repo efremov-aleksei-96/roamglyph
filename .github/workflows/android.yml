@@ -5,6 +5,11 @@ on:
     branches: [ main, oss-readiness-v0.5.0 ]
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish_development:
+        description: 'Explicitly publish a new persistently signed development APK from main'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -13,13 +18,16 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    outputs:
+      version_code: ${{ steps.dev_apk.outputs.version_code }}
+      apk_name: ${{ steps.dev_apk.outputs.apk_name }}
     env:
       ROAMGLYPH_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       # Never upload a CI-runner-generated ephemeral debug certificate.
-      # PRs still run normal builds without access to signing secrets.
-      ROAMGLYPH_REQUIRE_DEV_KEYSTORE: ${{ (github.ref == 'refs/heads/main' && github.event_name != 'pull_request') && 'true' || 'false' }}
+      # Normal pushes and PRs verify without persistent signing secrets.
+      ROAMGLYPH_REQUIRE_DEV_KEYSTORE: ${{ (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish_development == true) && 'true' || 'false' }}
       ROAMGLYPH_DEV_KEYSTORE: /tmp/roamglyph-dev.p12
-      ROAMGLYPH_DEV_KEYSTORE_PASSWORD: ${{ (github.ref == 'refs/heads/main' && github.event_name != 'pull_request') && secrets.ROAMGLYPH_DEV_KEYSTORE_PASSWORD || '' }}
+      ROAMGLYPH_DEV_KEYSTORE_PASSWORD: ${{ (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish_development == true) && secrets.ROAMGLYPH_DEV_KEYSTORE_PASSWORD || '' }}
 
     steps:
       - name: Checkout exact advertised source revision
@@ -156,33 +164,49 @@ jobs:
 
       - name: Label persistently signed development APK with source revision
         if: env.ROAMGLYPH_REQUIRE_DEV_KEYSTORE == 'true'
+        id: dev_apk
         shell: bash
         run: |
+          set -euo pipefail
+          AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n 1)"
+          test -x "$AAPT"
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          BADGING="$("$AAPT" dump badging "$APK")"
+          VERSION_CODE="$(sed -n "s/^package:.* versionCode='\([0-9]*\)'.*/\1/p" <<< "$BADGING")"
+          [[ "$VERSION_CODE" =~ ^[1-9][0-9]{0,9}$ ]]
+          SHORT="${ROAMGLYPH_SOURCE_SHA:0:8}"
+          [[ "$BADGING" == *"name='com.sensareth.roamglyph'"* ]]
+          [[ "$BADGING" == *"versionName='0.5.0-dev.${VERSION_CODE}+g${SHORT}'"* ]]
+          NAME="roamglyph-0.5.0-dev.${VERSION_CODE}-g${SHORT}.apk"
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk \
-            "dist/roamglyph-0.5.0-dev.32-g${ROAMGLYPH_SOURCE_SHA:0:8}.apk"
+          cp "$APK" "dist/$NAME"
+          printf 'version_code=%s\napk_name=%s\n' "$VERSION_CODE" "$NAME" >> "$GITHUB_OUTPUT"
 
       - name: Upload verified updateable development APK
         if: env.ROAMGLYPH_REQUIRE_DEV_KEYSTORE == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: roamglyph-dev32-signed-apk
-          path: dist/roamglyph-0.5.0-dev.32-g*.apk
+          name: roamglyph-signed-development-apk
+          path: dist/*.apk
           if-no-files-found: error
 
   publish-development:
-    name: Publish installable dev.32 APK
+    name: Publish explicitly requested development APK
     needs: verify
-    # Publishing from reviewed main only; a PR/fork cannot forge updates.
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    # Normal push/PR checks never publish or use the persistent key.
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish_development == true
     runs-on: ubuntu-latest
+    concurrency:
+      group: signed-development-publication
+      cancel-in-progress: false
     permissions:
       contents: write
+      actions: read
     steps:
       - name: Retrieve certificate-verified, permanently signed APK
         uses: actions/download-artifact@v4
         with:
-          name: roamglyph-dev32-signed-apk
+          name: roamglyph-signed-development-apk
           path: dist
 
       - name: Publish immutable public development prerelease
@@ -191,18 +215,36 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           SOURCE_SHA: ${{ github.sha }}
+          VERSION_CODE: ${{ needs.verify.outputs.version_code }}
+          APK_NAME: ${{ needs.verify.outputs.apk_name }}
         run: |
+          set -euo pipefail
           SHORT="${SOURCE_SHA:0:8}"
-          TAG="dev-vc32-g${SHORT}"
-          APK="dist/roamglyph-0.5.0-dev.32-g${SHORT}.apk"
+          [[ "$VERSION_CODE" =~ ^[1-9][0-9]{0,9}$ ]]
+          test "$APK_NAME" = "roamglyph-0.5.0-dev.${VERSION_CODE}-g${SHORT}.apk"
+          TAG="dev-vc${VERSION_CODE}-g${SHORT}"
+          APK="dist/$APK_NAME"
           test -f "$APK"
-          (cd dist && sha256sum "roamglyph-0.5.0-dev.32-g${SHORT}.apk" > SHA256SUMS.txt)
 
-          # GitHub Releases serves anonymous HTTPS downloads. An Actions
-          # artifact instead requires login and expires, so it cannot be
-          # used by the native Android updater.
+          # Require successful runtime smoke evidence on this exact main SHA.
+          SMOKE="$(gh api "repos/$GH_REPO/actions/workflows/runtime-smoke.yml/runs?head_sha=$SOURCE_SHA&status=success&per_page=1" --jq '.total_count')"
+          test "$SMOKE" -gt 0
+
+          # A new publication must advance the existing updater channel.
+          TAGS="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.prerelease and (.draft|not)) | .tag_name')"
+          while IFS= read -r old; do
+            if [[ "$old" =~ ^dev-vc([1-9][0-9]{0,9})-g[0-9a-f]{8}$ ]] &&
+               (( 10#${BASH_REMATCH[1]} >= 10#$VERSION_CODE )); then
+              echo "::error::Development versionCode must exceed all published development releases."
+              exit 1
+            fi
+          done <<< "$TAGS"
+          MATCHES="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq 'length')"
+          test "$MATCHES" -eq 0
+          (cd dist && sha256sum "$APK_NAME" > SHA256SUMS.txt)
+
           gh release create "$TAG" "$APK" dist/SHA256SUMS.txt \
             --target "$SOURCE_SHA" \
             --prerelease --latest=false \
-            --title "RoamGlyph 0.5.0-dev.32 (signed test channel)" \
-            --notes "Dev.32 adds opt-in Renderer V4: a re-shaped organic coverage contour derived from world-anchored H3 + rounded GPS ribbons, rather than hex-shaped edges with blur. A 2.5m maximum visual-only exterior budget, geometric jaggedness and tile-seam regression tests. V1 remains default; compare at z17.7 and share screenshots. Pixel visual and performance acceptance still required."
+            --title "RoamGlyph 0.5.0-dev.${VERSION_CODE} (signed test channel)" \
+            --notes "Source: $SOURCE_SHA. See the repository changelog. Physical-device acceptance is separate from CI."
