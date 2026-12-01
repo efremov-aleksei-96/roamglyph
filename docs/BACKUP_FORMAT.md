@@ -142,8 +142,12 @@ Before importing version 2 or 3, Roamglyph performs a complete validation pass:
 Only after validation does restore begin. All insert batches run in one Room
 transaction; a write or import exception rolls back that import without removing
 existing data. Inserts use stable primary keys and conflict-ignore semantics,
-making repeated import idempotent. Large imports still require sufficient local
-storage and may hold the database write transaction for a long time.
+making repeated import idempotent. Existing rows win when keys overlap, including
+when the incoming content differs. Import is not a session-statistics reconciliation:
+restoring snapshots of the same session taken at different times can leave recorded
+aggregates different from the merged point set. Keep original backups when merging
+history. Large imports still require sufficient local storage and may hold the
+database write transaction for a long time.
 
 ## Version 2 compatibility
 

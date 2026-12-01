@@ -43,8 +43,8 @@ GPU-frame acceptance is not claimed.
 ## Experimental GPS corridors (dev.31)
 
 An opt-in third renderer uses saved, accepted GPS points to draw rounded
-walking/cycling corridors, composited with exact H3 footprints and a limited
-exterior feather. Breaks between sessions, time gaps and teleport-like jumps
+walking/cycling corridors, composited with exact H3 footprints and source-bounded
+feathering. The geographic ribbon is presentation-only, including at overview zoom. Breaks between sessions, time gaps and teleport-like jumps
 are not connected. The historical H3 grid remains the database authority;
 the new visual region is not recorded as visited. The prototype remains CPU
 preprocessed and requires physical-device validation of raster shape,
@@ -57,7 +57,7 @@ the geometry of the displayed coverage, not only the opacity around an
 unchanged H3 outline. A two-pass, linear-time spatial occupancy filter replaces
 repetitive hexagonal teeth with a geographically anchored smoothed silhouette.
 Rounded accepted GPS ribbons are included; cosmetic coverage beyond the
-original geometry is restricted to a ~2.5m bound. Visited H3, GPS tracks,
+original geometry has a nominal ~2.5m bound that still requires physical validation. Visited H3, GPS tracks,
 statistics and JSON backups are unchanged.
 
 V1 remains the default. CI tests assert significant synthetic tooth-amplitude

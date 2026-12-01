@@ -94,4 +94,29 @@ public final class FogSignedDistanceFieldTest {
         }
         return result;
     }
+
+    @Test public void finalSmoothingCannotRevealOutsideSourceOrInflatePartialAlpha() {
+        int size = 32;
+        int[] pixels = new int[size * size];
+        for (int y = 4; y < 28; y++) {
+            for (int x = 4; x < 28; x++) {
+                pixels[y * size + x] = ((x == 4 ? 12 : 255) << 24) | 0xFFFFFF;
+            }
+        }
+        byte[] source = new byte[pixels.length];
+        for (int j = 0; j < pixels.length; j++) source[j] = (byte) (pixels[j] >>> 24);
+        FogSignedDistanceField.renderInPlace(pixels, size, size, 3, () -> false);
+        int outside = 16 * size + 28;
+        assertTrue("Old cross-filter would reveal this unvisited pixel",
+                ((pixels[outside - 1] >>> 24) / 8) > 0);
+        int[] corrected = FogSignedDistanceField.softenWithinSource(
+                pixels, source, size, size, () -> false);
+        for (int j = 0; j < pixels.length; j++) {
+            assertTrue((corrected[j] >>> 24) <= (source[j] & 255));
+            assertTrue((corrected[j] >>> 24) >= (pixels[j] >>> 24));
+        }
+        assertEquals(0, corrected[outside] >>> 24);
+        assertEquals(255, corrected[16 * size + 16] >>> 24);
+    }
+
 }

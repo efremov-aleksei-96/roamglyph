@@ -112,6 +112,10 @@ REQUIRED_UNIT.add(("com.sensareth.roamglyph.map.OfflineMapStoreTest",
                    "mapMutationAdmissionAndRevisionSurviveOverlappingRequests"))
 
 
+REQUIRED_UNIT.add(("com.sensareth.roamglyph.map.FogSignedDistanceFieldTest",
+                   "finalSmoothingCannotRevealOutsideSourceOrInflatePartialAlpha"))
+
+
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
