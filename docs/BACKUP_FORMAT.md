@@ -105,6 +105,17 @@ Each item contains:
 - optional `h3` for accepted points;
 - optional `rejection_reason`.
 
+## Export consistency
+
+All counts and pages are serialized in one Room transaction. The activity stages
+the completed JSON in private cache storage and releases the database transaction
+before copying to the chosen document provider. The displayed totals are from
+that same snapshot. Export requires temporary local disk space and may briefly
+delay concurrent database writes; the staging file is deleted on normal success
+or failure. After abrupt process termination a private cache file may remain
+until Android clears the cache. A provider-side write failure can leave an
+incomplete destination; the app reports failure rather than a successful backup.
+
 ## Import safety
 
 Before importing version 2 or 3, Roamglyph performs a complete validation pass:

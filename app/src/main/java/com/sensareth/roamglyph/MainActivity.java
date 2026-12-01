@@ -1803,27 +1803,35 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
 
     private void writeHistory(Uri uri) {
         dataExecutor.execute(() -> {
+            java.io.File snapshot = null;
             try {
                 repository.migrateLegacyCellsIfNeeded(store);
 
-                int cells = repository.countVisitedCells();
-                int sessions = repository.countSessions();
-                long points = repository.countGpsPoints();
-                int discoveries = repository.countDiscoveries();
+                // Keep the database transaction independent of external document-provider IO.
+                snapshot = java.io.File.createTempFile("roamglyph-export-", ".json", getCacheDir());
+                BackupManager.ExportResult result;
+                try (OutputStream output = new java.io.FileOutputStream(snapshot)) {
+                    result = BackupManager.exportBackup(output, repository);
+                }
 
-                try (OutputStream output = getContentResolver().openOutputStream(uri)) {
+                try (InputStream input = new java.io.FileInputStream(snapshot);
+                     OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
                     if (output == null) throw new IllegalStateException("No output stream");
-                    BackupManager.exportBackup(output, repository);
+                    byte[] buffer = new byte[64 * 1024];
+                    int read;
+                    while ((read = input.read(buffer)) != -1) {
+                        output.write(buffer, 0, read);
+                    }
                 }
 
                 runOnUiThread(() -> Toast.makeText(
                         this,
                         getString(
                                 R.string.backup_export_success,
-                                cells,
-                                sessions,
-                                points,
-                                discoveries
+                                result.cells,
+                                result.sessions,
+                                result.gpsPoints,
+                                result.discoveries
                         ),
                         Toast.LENGTH_LONG
                 ).show());
@@ -1831,6 +1839,11 @@ public class MainActivity extends AppCompatActivity implements OnMapReadyCallbac
                 runOnUiThread(() ->
                         Toast.makeText(this, R.string.export_failed, Toast.LENGTH_LONG).show()
                 );
+            } finally {
+                if (snapshot != null) {
+                    //noinspection ResultOfMethodCallIgnored
+                    snapshot.delete();
+                }
             }
         });
     }

@@ -5,6 +5,7 @@ import subprocess
 import time
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from xml.etree import ElementTree
 
 PACKAGE = "com.sensareth.roamglyph"
@@ -14,6 +15,17 @@ REQUIRED = {
         "checkedFailureRollsBackAllBatches",
         "uncheckedFailureRollsBackAllBatches",
         "successfulImportCommitsAndRemainsIdempotent",
+        "exportUsesOneSnapshotAndCounts",
+        "exportFailureReleasesTransaction",
+    )
+}
+
+REQUIRED_UNIT = {
+    ("com.sensareth.roamglyph.data.BackupCellValidationTest", name)
+    for name in (
+        "acceptsValidResolution13Cell",
+        "rejectsValidCellsAtOtherResolutions",
+        "rejectsInvalidCellAddresses",
     )
 }
 
@@ -54,20 +66,20 @@ def launch_all():
         print(activity + ": resumed, process alive, crash buffer empty")
 
 
-def check_results(paths):
+def check_results(paths, required=REQUIRED, label="Instrumentation"):
     passed = set()
     count = 0
     for path in paths:
         for case in ElementTree.parse(path).iter("testcase"):
             key = (case.get("classname"), case.get("name"))
             require(case.find("failure") is None and case.find("error") is None,
-                    "Instrumentation failed: " + str(key))
+                    label + " failed: " + str(key))
             if case.find("skipped") is None:
                 passed.add(key)
                 count += 1
-    require(REQUIRED <= passed, "Missing successful tests: " + str(REQUIRED - passed))
-    print("Instrumentation: %d executed successfully" % count)
-    for cls, name in sorted(passed):
+    require(required <= passed, "Missing successful tests: " + str(required - passed))
+    print("%s: %d executed successfully" % (label, count))
+    for cls, name in sorted(required):
         print("PASS " + cls + "." + name)
 
 
@@ -96,11 +108,31 @@ class NegativeControls(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             check_results([])
 
+    def test_required_jvm_and_instrumentation_results(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "TEST-fixture.xml"
+            for required in (REQUIRED, REQUIRED_UNIT):
+                for outcome in ("pass", "missing", "skipped", "failure", "error"):
+                    suite = ElementTree.Element("testsuite")
+                    for index, (cls, name) in enumerate(sorted(required)):
+                        if index == 0 and outcome == "missing":
+                            continue
+                        case = ElementTree.SubElement(suite, "testcase",
+                                                      classname=cls, name=name)
+                        if index == 0 and outcome in ("skipped", "failure", "error"):
+                            ElementTree.SubElement(case, outcome)
+                    ElementTree.ElementTree(suite).write(path)
+                    if outcome == "pass":
+                        check_results([path], required, "Synthetic")
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            check_results([path], required, "Synthetic")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     group = parser.add_mutually_exclusive_group(required=True)
-    for flag in ("self-test", "results", "launch"):
+    for flag in ("self-test", "results", "unit-results", "launch"):
         group.add_argument("--" + flag, action="store_true")
     args = parser.parse_args()
     if args.self_test:
@@ -108,5 +140,8 @@ if __name__ == "__main__":
     elif args.results:
         check_results(sorted(Path("app/build/outputs/androidTest-results/connected")
                              .rglob("TEST-*.xml")))
+    elif args.unit_results:
+        check_results(sorted(Path("app/build/test-results/testDebugUnitTest")
+                             .rglob("TEST-*.xml")), REQUIRED_UNIT, "JVM")
     else:
         launch_all()

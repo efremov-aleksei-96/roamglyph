@@ -38,18 +38,18 @@ public final class ExplorationRepository {
     }
 
     @FunctionalInterface
-    interface ImportOperation<T> {
+    interface BackupOperation<T> {
         T run() throws IOException;
     }
 
-    // A validated backup is one logical write, even when inserted in batches.
-    <T> T runAtomicImport(ImportOperation<T> operation) throws IOException {
+    // One consistent database snapshot or atomic restore across all batches.
+    <T> T runBackupTransaction(BackupOperation<T> operation) throws IOException {
         try {
             return database.runInTransaction(() -> {
                 try {
                     return operation.run();
                 } catch (IOException error) {
-                    // Unchecked exception must escape Room to force rollback.
+                    // Unchecked exception must escape Room to end/roll back the transaction.
                     throw new UncheckedIOException(error);
                 }
             });

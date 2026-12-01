@@ -92,7 +92,9 @@ jobs:
           fi
 
       - name: Unit tests
-        run: gradle --no-daemon :app:testDebugUnitTest
+        run: |
+          gradle --no-daemon :app:testDebugUnitTest
+          python3 scripts/check-runtime-smoke.py --unit-results
 
       - name: Android lint
         run: gradle --no-daemon :app:lintDebug

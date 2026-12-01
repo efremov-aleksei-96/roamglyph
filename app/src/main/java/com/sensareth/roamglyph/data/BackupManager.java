@@ -39,9 +39,17 @@ public final class BackupManager {
     private BackupManager() {
     }
 
-    public static void exportBackup(
+    public static ExportResult exportBackup(
             @NonNull OutputStream output,
             @NonNull ExplorationRepository repository
+    ) throws IOException {
+        // Every count and page must describe the same committed database state.
+        return repository.runBackupTransaction(() -> writeSnapshot(output, repository));
+    }
+
+    private static ExportResult writeSnapshot(
+            OutputStream output,
+            ExplorationRepository repository
     ) throws IOException {
         JsonWriter writer = new JsonWriter(new OutputStreamWriter(
                 new BufferedOutputStream(output),
@@ -54,10 +62,16 @@ public final class BackupManager {
             writer.name("version").value(BACKUP_VERSION);
             writer.name("h3_resolution").value(H3_RESOLUTION);
             writer.name("exported_at_ms").value(System.currentTimeMillis());
-            writer.name("cell_count").value(repository.countVisitedCells());
-            writer.name("session_count").value(repository.countSessions());
-            writer.name("gps_point_count").value(repository.countGpsPoints());
-            writer.name("discovery_count").value(repository.countDiscoveries());
+            ExportResult result = new ExportResult(
+                    repository.countVisitedCells(),
+                    repository.countSessions(),
+                    repository.countGpsPoints(),
+                    repository.countDiscoveries()
+            );
+            writer.name("cell_count").value(result.cells);
+            writer.name("session_count").value(result.sessions);
+            writer.name("gps_point_count").value(result.gpsPoints);
+            writer.name("discovery_count").value(result.discoveries);
 
             writer.name("visited_cells");
             writer.beginArray();
@@ -117,6 +131,7 @@ public final class BackupManager {
 
             writer.endObject();
             writer.flush();
+            return result;
         } finally {
             writer.close();
         }
@@ -157,7 +172,7 @@ public final class BackupManager {
             @NonNull H3Core h3
     ) throws IOException {
         Header header = validate(file, h3);
-        return repository.runAtomicImport(() -> {
+        return repository.runBackupTransaction(() -> {
             if (LEGACY_FORMAT.equals(header.format)) {
                 return importLegacyV1(file, repository, h3);
             }
@@ -955,6 +970,20 @@ public final class BackupManager {
         Header(String format, int version) {
             this.format = format;
             this.version = version;
+        }
+    }
+
+    public static final class ExportResult {
+        public final int cells;
+        public final int sessions;
+        public final long gpsPoints;
+        public final int discoveries;
+
+        ExportResult(int cells, int sessions, long gpsPoints, int discoveries) {
+            this.cells = cells;
+            this.sessions = sessions;
+            this.gpsPoints = gpsPoints;
+            this.discoveries = discoveries;
         }
     }
 
