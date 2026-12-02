@@ -19,6 +19,8 @@ When you grant location permission and use the app, Roamglyph can store:
 - whether background exploration is currently enabled.
 
 This data is stored in the app's private local storage on your Android device.
+Samples with invalid coordinates are not stored as GPS points; non-finite
+optional speed or altitude values are omitted.
 
 ## What Roamglyph does not do
 

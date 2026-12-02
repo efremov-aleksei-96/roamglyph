@@ -12,8 +12,8 @@ The archive must:
   Discoveries feature expect layers such as `building`, `transportation`,
   `water`, `park`, `boundary`, and `poi`.
 
-Roamglyph validates the PMTiles magic number, specification version, and vector tile
-type before replacing the active local map.
+Roamglyph validates magic, version, vector tile type and section ranges before
+replacing the local map. This is structural validation, not a complete tile decode.
 
 ## Import
 
@@ -64,6 +64,7 @@ of the basemap and survive switching, replacing, or deleting the local map.
 
 ## Removal
 
-**Remove local PMTiles** first switches the active style back to online OpenFreeMap,
-then deletes the app-private PMTiles copy. It does not touch the Room database or
-portable history.
+**Remove local PMTiles** selects online OpenFreeMap and removes the app-private
+copy without waiting for a network style response. Overlapping map mutations are
+refused. The current Activity reloads the completed map state; deletion failure is
+reported. The operation does not touch the Room database or portable history.

@@ -1,6 +1,10 @@
 package com.sensareth.roamglyph.map;
 
 import org.junit.Test;
+import com.uber.h3core.H3Core;
+import com.uber.h3core.util.LatLng;
+import java.util.Arrays;
+import java.util.Collections;
 
 import java.util.HashSet;
 import java.util.List;
@@ -72,4 +76,63 @@ public class ViewportOverlayBuilderTest {
         assertEquals(0, ViewportOverlayBuilder.Result.dark().polygons.size());
         assertEquals(0, ViewportOverlayBuilder.Result.dark().exactCellCount);
     }
+
+    @Test public void legacyCoarseCellsNeverBecomeExactGeometry() throws Exception {
+        H3Core h3 = H3Core.newInstance();
+        String exact = h3.latLngToCellAddress(0, 0, 13);
+        String coarse = h3.latLngToCellAddress(0, 0, 12);
+        String fine = h3.latLngToCellAddress(0, 0, 14);
+        ExplorationCoverageIndex index = new ExplorationCoverageIndex();
+        index.replaceAll(Arrays.asList(exact, coarse, fine, "invalid"));
+        assertEquals(Collections.singleton(exact),
+                index.cellsInBounds(h3, 13, 1, 1, -1, -1, 100));
+        String second = h3.latLngToCellAddress(0.001, 0, 13);
+        index.addAll(h3, Arrays.asList(second, h3.latLngToCellAddress(0.001, 0, 11)));
+        assertEquals(new HashSet<>(Arrays.asList(exact, second)),
+                index.cellsInBounds(h3, 13, 1, 1, -1, -1, 100));
+    }
+
+    @Test public void seamCrossingPolygonAndInvalidHoleFailDark() {
+        List<LatLng> ordinary = Arrays.asList(new LatLng(0, 44),
+                new LatLng(0.001, 44), new LatLng(0, 44.001));
+        List<LatLng> seam = Arrays.asList(new LatLng(0, 179.9999),
+                new LatLng(0.001, -179.9999), new LatLng(0, -179.9998));
+        assertTrue(ViewportOverlayBuilder.canProjectPolygon(Collections.singletonList(ordinary)));
+        assertFalse(ViewportOverlayBuilder.canProjectPolygon(Collections.singletonList(seam)));
+        assertFalse(ViewportOverlayBuilder.canProjectPolygon(Arrays.asList(ordinary, seam)));
+        assertFalse(ViewportOverlayBuilder.canProjectPolygon(Arrays.asList(ordinary,
+                Collections.singletonList(new LatLng(0, 44)))));
+    }
+
+
+    @Test public void geographicQueryCoversProjectedRasterHaloAtHighLatitude() {
+        int z = 17, halo = 350;
+        FogWorldTileScheme.Key key = FogWorldTileScheme.projectionAnchor(80, 0, z);
+        double[] bounds = ViewportOverlayBuilder.paddedBounds(
+                FogWorldTileScheme.north(key), FogWorldTileScheme.east(key),
+                FogWorldTileScheme.south(key), FogWorldTileScheme.west(key), z, halo);
+        assertTrue(FogWorldTileScheme.localX(bounds[3], key) <= -halo + 0.01);
+        assertTrue(FogWorldTileScheme.localX(bounds[1], key)
+                >= FogWorldTileScheme.TILE_PX + halo - 0.01);
+        assertTrue(FogWorldTileScheme.localY(bounds[0], key) <= -halo + 0.01);
+        assertTrue(FogWorldTileScheme.localY(bounds[2], key)
+                >= FogWorldTileScheme.TILE_PX + halo - 0.01);
+    }
+
+    @Test public void highLatitudeCellCenterMarginIncludesIntersectingCell() throws Exception {
+        H3Core h3 = H3Core.newInstance();
+        String cell = h3.latLngToCellAddress(84, 0, 13);
+        LatLng center = h3.cellToLatLng(cell);
+        double east = center.lng;
+        for (LatLng vertex : h3.cellToBoundary(cell)) east = Math.max(east, vertex.lng);
+        assertTrue("Negative control: angular cell width exceeds old margin",
+                east - center.lng > 0.00013);
+        double west = center.lng + (east - center.lng + 0.00013) / 2;
+        ExplorationCoverageIndex index = new ExplorationCoverageIndex();
+        index.replaceAll(Collections.singleton(cell));
+        assertEquals(Collections.singleton(cell),
+                index.cellsInBounds(h3, 13, center.lat + 0.001, east,
+                        center.lat - 0.001, west, 100));
+    }
+
 }

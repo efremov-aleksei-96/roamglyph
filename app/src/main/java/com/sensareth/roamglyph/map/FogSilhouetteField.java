@@ -15,6 +15,17 @@ import java.util.function.BooleanSupplier;
 final class FogSilhouetteField {
     private FogSilhouetteField() {}
 
+    private static int refinementRadius(int blurRadius, int featherRadius) {
+        return blurRadius >= 6 && featherRadius >= 12
+                ? Math.max(3, Math.min(16, Math.round(blurRadius * 0.55f))) : 0;
+    }
+
+    /** Full dependency radius of the two blur passes, distance fade and refinement. */
+    static int requiredPadding(int blurRadius, int featherRadius) {
+        return Math.max(2 * blurRadius, featherRadius)
+                + refinementRadius(blurRadius, featherRadius) + 3;
+    }
+
     private static void checkInterrupted(BooleanSupplier cancelled) {
         if (Thread.currentThread().isInterrupted() || cancelled.getAsBoolean()) {
             throw new CancellationException("Superseded fog silhouette");
@@ -90,7 +101,8 @@ final class FogSilhouetteField {
         // genuinely wide corridors, smooth the *final cutout field* once
         // more in tile space, then intersect it with the original stencil.
         // Very thin/overview routes skip this pass to preserve visibility.
-        boolean refineSilhouette = blurRadius >= 6 && featherRadius >= 12;
+        int shapeRadius = refinementRadius(blurRadius, featherRadius);
+        boolean refineSilhouette = shapeRadius > 0;
         byte[] rawStencil = refineSilhouette ? new byte[length] : null;
         for (int y = 0; y < height; y++) {
             if ((y & 31) == 0) checkInterrupted(cancelled);
@@ -109,8 +121,6 @@ final class FogSilhouetteField {
             // This is an actual 2-D smoothing of the resulting silhouette,
             // not another feather drawn along the unchanged jagged border.
             // Both box passes are area-normalized and run on the worker.
-            int shapeRadius = Math.max(3,
-                    Math.min(16, Math.round(blurRadius * 0.55f)));
             horizontalFromArgb(argb, horizontal, width, height,
                     shapeRadius, cancelled);
             verticalFromByte(horizontal, blurred, width, height,

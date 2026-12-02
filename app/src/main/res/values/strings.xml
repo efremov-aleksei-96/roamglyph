@@ -1,6 +1,17 @@
 <resources>
     <string name="app_name">Roamglyph</string>
     <string name="menu_description">Menu</string>
+    <string name="menu_data_offline">Data &amp; offline maps…</string>
+    <string name="menu_rendering_diagnostics">Rendering &amp; diagnostics…</string>
+    <string name="menu_fog_renderer">Fog renderer</string>
+    <string name="menu_map_compositor">Map compositor</string>
+    <string name="menu_fog_synchronization">Fog synchronization</string>
+    <string name="menu_quick_map_access">Quick access on map</string>
+    <string name="quick_render_content">Quick rendering settings</string>
+    <string name="quick_share_content">Share performance diagnostics</string>
+    <string name="quick_reset_content">Reset performance diagnostics</string>
+    <string name="menu_about_updates">About &amp; updates…</string>
+    <string name="menu_back">Back</string>
     <string name="menu_version_changelog">Version %1$s · Changelog</string>
     <string name="menu_check_updates">Check for updates</string>
     <string name="menu_performance_diagnostics">Performance diagnostics (test)</string>
@@ -67,6 +78,8 @@
     <string name="offline_map_enabled">Using local PMTiles map</string>
     <string name="offline_map_online">Using online OpenFreeMap</string>
     <string name="offline_map_removed">Local PMTiles removed</string>
+    <string name="offline_map_remove_failed">Could not remove the local map file</string>
+    <string name="offline_map_busy">Finish the current map operation or benchmark first</string>
     <string name="discovery_hint_title">Undiscovered place</string>
     <string name="discovery_hint_message">Explore this area to reveal the place.</string>
     <string name="discovery_opened_label">Discovered</string>
@@ -79,7 +92,7 @@
     <string name="history_discoveries">Discoveries</string>
     <string name="history_sessions">Sessions</string>
     <string name="history_distance">Distance</string>
-    <string name="history_tracked_time">Tracked time</string>
+    <string name="history_tracked_time">Known tracked time</string>
     <string name="history_accepted_fixes">Accepted GPS fixes</string>
     <string name="history_gps_points">Stored GPS points</string>
     <string name="history_recent_sessions">Recent sessions</string>
@@ -89,6 +102,9 @@
     <string name="history_session_active">In progress · %1$,d accepted fixes</string>
     <string name="history_session_complete">Completed · %1$,d accepted fixes</string>
     <string name="history_in_progress">In progress</string>
+    <string name="history_unknown_end">Unknown</string>
+    <string name="history_unknown_duration">Unknown duration</string>
+    <string name="history_session_unknown_end">End unknown · %1$,d accepted fixes</string>
     <string name="history_export_gpx">Export GPX</string>
     <string name="history_gpx_track_name">Roamglyph · %1$s</string>
     <string name="history_gpx_no_points">This session has no accepted GPS points to export.</string>

@@ -76,12 +76,25 @@ public final class FogWorldTileScheme {
         int zoom = Math.max(0, Math.min(20, preferredZoom));
         int limit = Math.max(1, maxVisible);
         while (zoom > 0) {
-            List<Key> sample = covering(
-                    north, east, south, west, zoom, 0, limit + 1);
-            if (sample.size() <= limit) break;
+            if (visibleTileCount(north, east, south, west, zoom) <= limit) break;
             zoom--;
         }
         return zoom;
+    }
+
+    // Count the full rectangle, not covering()'s deliberately cropped sample.
+    static long visibleTileCount(double north, double east,
+                                 double south, double west, int zoom) {
+        if (!Double.isFinite(north) || !Double.isFinite(east)
+                || !Double.isFinite(south) || !Double.isFinite(west)
+                || north <= south || east <= west || east - west > 180.0) return 0L;
+        int last = (1 << zoom) - 1;
+        int left = Math.max(0, (int) Math.floor(longitudeX(west, zoom) / TILE_PX));
+        int right = Math.min(last, (int) Math.floor(longitudeX(east, zoom) / TILE_PX));
+        int top = Math.max(0, (int) Math.floor(latitudeY(north, zoom) / TILE_PX));
+        int bottom = Math.min(last, (int) Math.floor(latitudeY(south, zoom) / TILE_PX));
+        if (right < left || bottom < top) return 0L;
+        return ((long) right - left + 1L) * ((long) bottom - top + 1L);
     }
 
     public static int zoomLevel(double zoom) {
@@ -141,6 +154,13 @@ public final class FogWorldTileScheme {
 
     public static double south(Key key) {
         return latitudeForY(((double) key.y + 1) * TILE_PX, key.z);
+    }
+
+    /** The planar raster cannot draw a short edge across the longitude seam. */
+    static boolean isLocalLongitudeEdge(double from, double to) {
+        return Double.isFinite(from) && Double.isFinite(to)
+                && Math.abs(from) <= 180.0 && Math.abs(to) <= 180.0
+                && Math.abs(from - to) <= 180.0;
     }
 
     public static float localX(double lng, Key key) {

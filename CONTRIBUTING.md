@@ -32,12 +32,28 @@ Verify:
 gradle :app:testDebugUnitTest
 gradle :app:lintDebug
 gradle :app:assembleRelease
+# With an isolated emulator/device (synthetic test data only):
+gradle :app:connectedDebugAndroidTest
 ```
 
 The release build is intentionally allowed to build unsigned when no release
 keystore is supplied. This lets F-Droid rebuild and sign from source.
 
 ## Pull requests
+
+Use one reviewed integration line; keep old experimental branches and releases
+as evidence. Work on focused, reversible batches with exact source SHAs.
+Before qualification, review requirements, failure cases and regression risks;
+repeat the full review after material fixes and after tests. Reuse existing
+checks instead of recreating them. The emulator runs the Room rollback
+regression tests; physical ARM64/GPU and real GPS behavior still require
+physical evidence. Do not use private user history in CI or reports.
+
+Routine push/PR CI verifies without persistent signing or publishing. A signed
+development release requires an explicit `publish_development` dispatch from
+reviewed main, successful exact-SHA checks, a higher versionCode and the pinned
+certificate. Stable releases require separate approval. Keep Android CI and
+Runtime Smoke as the existing gates, not additional services.
 
 Keep changes focused. Explain any new network endpoint, permission, binary
 dependency, or persistent-data migration in the pull request description.

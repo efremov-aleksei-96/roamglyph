@@ -8,13 +8,14 @@ Roamglyph-operated server.
 
 ## Status
 
-Development is currently paused. This README describes `main` at **0.5.0-dev.32**,
-not necessarily the latest published development APK. The target stable release
-is **0.5.0**.
+This source tree is the **0.5.0-dev.49** stabilization candidate; it does not
+identify the latest published development APK. The target stable release is
+**0.5.0**.
 
 Inside the application, open **⋮ → Check for updates**. In dev.26 and newer
 the app checks first-party public GitHub development prereleases automatically
-once per day while open (or on demand), can download the verified APK directly
+on resume, normally no more than once per 24 hours after a successful check
+(or on demand), can download the verified APK directly
 and launch Android's installer. **Android still requires user confirmation.**
 Each development version displays its source commit in **Version & Changelog**.
 The publicly downloadable test APKs also remain available under
@@ -42,8 +43,8 @@ GPU-frame acceptance is not claimed.
 ## Experimental GPS corridors (dev.31)
 
 An opt-in third renderer uses saved, accepted GPS points to draw rounded
-walking/cycling corridors, composited with exact H3 footprints and a limited
-exterior feather. Breaks between sessions, time gaps and teleport-like jumps
+walking/cycling corridors, composited with exact H3 footprints and source-bounded
+feathering. The geographic ribbon is presentation-only, including at overview zoom. Breaks between sessions, time gaps and teleport-like jumps
 are not connected. The historical H3 grid remains the database authority;
 the new visual region is not recorded as visited. The prototype remains CPU
 preprocessed and requires physical-device validation of raster shape,
@@ -56,7 +57,7 @@ the geometry of the displayed coverage, not only the opacity around an
 unchanged H3 outline. A two-pass, linear-time spatial occupancy filter replaces
 repetitive hexagonal teeth with a geographically anchored smoothed silhouette.
 Rounded accepted GPS ribbons are included; cosmetic coverage beyond the
-original geometry is restricted to a ~2.5m bound. Visited H3, GPS tracks,
+original geometry has a nominal ~2.5m bound that still requires physical validation. Visited H3, GPS tracks,
 statistics and JSON backups are unchanged.
 
 V1 remains the default. CI tests assert significant synthetic tooth-amplitude

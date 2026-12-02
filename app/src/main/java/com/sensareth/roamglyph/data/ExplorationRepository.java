@@ -11,6 +11,8 @@ import androidx.annotation.Nullable;
 
 import com.uber.h3core.H3Core;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -23,11 +25,37 @@ public final class ExplorationRepository {
     private final RoamglyphDatabase database;
     private final ExplorationDao dao;
     private long lastAcceptedElapsedNanos;
-    @Nullable private String lastAcceptedSessionId;
+    @Nullable private GpsPointEntity lastAcceptedPoint;
 
     public ExplorationRepository(Context context) {
-        database = RoamglyphDatabase.get(context);
+        this(RoamglyphDatabase.get(context));
+    }
+
+    // Package-private injection for isolated Room regression tests.
+    ExplorationRepository(RoamglyphDatabase database) {
+        this.database = database;
         dao = database.explorationDao();
+    }
+
+    @FunctionalInterface
+    public interface BackupOperation<T> {
+        T run() throws IOException;
+    }
+
+    // One consistent database snapshot or atomic restore across all batches.
+    public <T> T runBackupTransaction(BackupOperation<T> operation) throws IOException {
+        try {
+            return database.runInTransaction(() -> {
+                try {
+                    return operation.run();
+                } catch (IOException error) {
+                    // Unchecked exception must escape Room to end/roll back the transaction.
+                    throw new UncheckedIOException(error);
+                }
+            });
+        } catch (UncheckedIOException error) {
+            throw error.getCause();
+        }
     }
 
     public Set<String> loadVisitedCellIds() {
@@ -103,17 +131,18 @@ public final class ExplorationRepository {
         return dao.countSessions();
     }
 
-    public HistoryStatsSnapshot loadHistoryStats(int recentSessionLimit, long nowMs) {
-        return new HistoryStatsSnapshot(
+    public HistoryStatsSnapshot loadHistoryStats(int recentSessionLimit, long nowMs,
+                                                 @Nullable String activeSessionId) {
+        return database.runInTransaction(() -> new HistoryStatsSnapshot(
                 dao.countVisitedCells(),
                 dao.countDiscoveries(),
                 dao.countSessions(),
                 dao.countGpsPoints(),
                 dao.sumSessionDistanceMeters(),
                 dao.sumAcceptedPoints(),
-                dao.sumTrackedDurationMs(nowMs),
+                dao.sumTrackedDurationMs(nowMs, activeSessionId),
                 dao.loadRecentSessions(recentSessionLimit)
-        );
+        ));
     }
 
     public List<VisitedCellEntity> loadVisitedCellsPage(int limit, int offset) {
@@ -216,7 +245,7 @@ public final class ExplorationRepository {
     public String ensureSession(@Nullable String requestedSessionId, long nowMs) {
         if (requestedSessionId != null && !requestedSessionId.isBlank()) {
             SessionEntity existing = dao.getSession(requestedSessionId);
-            if (existing != null && existing.endedAtMs == null) {
+            if (existing != null && existing.isActive(requestedSessionId)) {
                 return requestedSessionId;
             }
         }
@@ -245,6 +274,14 @@ public final class ExplorationRepository {
             @NonNull Location location,
             @NonNull H3Core h3
     ) {
+        // Invalid coordinates cannot be represented by the portable backup.
+        // Do not persist fabricated coordinates or reveal any cells for them.
+        if (!GpsAcceptancePolicy.hasValidCoordinates(
+                location.getLatitude(), location.getLongitude())) {
+            return new TrackingResult(false, "invalid_coordinate",
+                    dao.countVisitedCells(), 0, 0.0,
+                    java.util.Collections.emptyList());
+        }
         long timestampMs = location.getTime() > 0L
                 ? location.getTime()
                 : System.currentTimeMillis();
@@ -255,11 +292,12 @@ public final class ExplorationRepository {
             accuracyM = 0f;
         }
 
-        GpsPointEntity previous = dao.getLatestAcceptedPoint(sessionId);
+        boolean sameLiveSession = lastAcceptedPoint != null
+                && sessionId.equals(lastAcceptedPoint.sessionId);
+        GpsPointEntity previous = sameLiveSession
+                ? lastAcceptedPoint : dao.getLatestAcceptedPoint(sessionId);
         long fixElapsedNanos = location.getElapsedRealtimeNanos();
-        long previousElapsedNanos = sessionId.equals(lastAcceptedSessionId)
-                ? lastAcceptedElapsedNanos
-                : 0L;
+        long previousElapsedNanos = sameLiveSession ? lastAcceptedElapsedNanos : 0L;
         String rejectionReason = GpsAcceptancePolicy.isStaleFix(
                 fixElapsedNanos,
                 SystemClock.elapsedRealtimeNanos(),
@@ -269,7 +307,9 @@ public final class ExplorationRepository {
                 location.getLatitude(),
                 location.getLongitude(),
                 accuracyM,
-                previous
+                previous,
+                fixElapsedNanos,
+                previousElapsedNanos
         );
 
         boolean accepted = rejectionReason == null;
@@ -288,8 +328,10 @@ public final class ExplorationRepository {
                 location.getLatitude(),
                 location.getLongitude(),
                 accuracyM,
-                location.hasSpeed() ? location.getSpeed() : null,
-                location.hasAltitude() ? location.getAltitude() : null,
+                location.hasSpeed()
+                        ? GpsAcceptancePolicy.finiteSpeedOrNull(location.getSpeed()) : null,
+                location.hasAltitude()
+                        ? GpsAcceptancePolicy.finiteAltitudeOrNull(location.getAltitude()) : null,
                 location.getProvider(),
                 accepted,
                 centerCell,
@@ -317,8 +359,10 @@ public final class ExplorationRepository {
         }
 
         double distanceDeltaM = 0.0;
-        // A wall-clock rollback must not inflate the persisted distance.
-        if (previous != null && timestampMs > previous.timestampMs) {
+        // Use the same predecessor as the jump check. Without a live monotonic
+        // predecessor, a wall-clock rollback must not inflate persisted distance.
+        if (previous != null && (previousElapsedNanos > 0L
+                || timestampMs > previous.timestampMs)) {
             distanceDeltaM = GpsAcceptancePolicy.distanceMeters(
                     previous.latitude,
                     previous.longitude,
@@ -350,7 +394,7 @@ public final class ExplorationRepository {
             );
         });
 
-        lastAcceptedSessionId = sessionId;
+        lastAcceptedPoint = point;
         lastAcceptedElapsedNanos = fixElapsedNanos;
 
         return new TrackingResult(

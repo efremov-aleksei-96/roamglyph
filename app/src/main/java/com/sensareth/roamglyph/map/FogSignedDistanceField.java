@@ -100,6 +100,33 @@ final class FogSignedDistanceField {
         check(cancelled);
     }
 
+    /** Retain inward smoothing, but never exceed the original source alpha. */
+    static int[] softenWithinSource(int[] pixels, byte[] sourceAlpha,
+                                    int width, int height, BooleanSupplier cancelled) {
+        if (width < 1 || height < 1 || (long) width * height != pixels.length
+                || sourceAlpha.length != pixels.length) {
+            throw new IllegalArgumentException("Invalid smoothing input");
+        }
+        int[] result = pixels.clone();
+        for (int y = 0; y < height; y++) {
+            check(cancelled);
+            for (int x = 0; x < width; x++) {
+                int i = y * width + x;
+                int center = pixels[i] >>> 24;
+                int softened = center;
+                if (x > 0 && x + 1 < width && y > 0 && y + 1 < height) {
+                    int total = center * 4 + (pixels[i - 1] >>> 24)
+                            + (pixels[i + 1] >>> 24) + (pixels[i - width] >>> 24)
+                            + (pixels[i + width] >>> 24);
+                    softened = Math.max(center, total / 8);
+                }
+                int alpha = Math.min(sourceAlpha[i] & 255, softened);
+                result[i] = (alpha << 24) | 0xFFFFFF;
+            }
+        }
+        return result;
+    }
+
     private static float smoothstep(float start, float end, float value) {
         float t = Math.max(0f, Math.min(1f, (value - start) / (end - start)));
         return t * t * (3f - 2f * t);

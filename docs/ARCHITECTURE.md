@@ -41,69 +41,45 @@ Room visited_cells
 ```
 
 The foreground service performs tracking while exploration is explicitly active.
-Database/H3 work is serialized off the UI thread. The Activity renders map/UI state
+Tracking runs own their queued fixes and session close operations on a shared
+serial worker. Database/H3 work runs off the UI thread. The Activity renders map/UI state
 and reloads the complete explored set only at lifecycle/restore boundaries. During
 active tracking, newly inserted H3 IDs are broadcast incrementally to the visible
 coverage index.
 
-Explored polygon contours are projected only on the viewport worker's
-geometry updates. Closed-ring Douglas-Peucker removes minor H3 staircase
-zigzags from the DISPLAY path while keeping longer straight edges; short
-quadratic arcs round major bends. A solitary regular hexagon is presented
-as a fully inscribed circular island rather than as a pseudo-hexagon, and
-the gradient width is bounded so a one-cell trail keeps a clear center. Crucially, both the smoothed silhouette and
-the five progressively darker inward border bands are clipped to the
-original exact resolution-13 H3 footprint. No simplification changes stored
-visited cells, and no unknown region becomes transparent.
+Discoveries use category-specific Android emoji above the fog overlay. POI
+matching uses the active OpenMapTiles source; no extra POI service is required.
+The installed version and bundled changelog are available without connectivity.
 
-Discoveries use category-appropriate emoji rendered from the Android system
-font fallback, above the fog overlay. The emoji mapping comes from existing
-OpenMapTiles attributes; no network call or new POI service is introduced.
-The installed version and a bundled text changelog are available in the
-on-map menu without connectivity.
+### World-tile Fog of War
 
-### Exact-coverage, screen-space Fog of War
+The current overlay uses geographically anchored, cached raster tiles in a
+hardware-layer Android View above MapLibre, not the earlier viewport-clipped
+GeoJSON/RenderNode renderer. The opaque background covers missing tiles while
+their exact geometry is built. The worker queries the spatial H3 index for
+resolution-13 cells, merges their boundaries, and rasterizes the local geometry.
+No parent-cell enlargement is used for authoritative coverage. Unsupported
+longitude-seam geometry is skipped conservatively.
 
-Fog is composited by a full-screen transparent Android View above the
-MapLibre map, not by a viewport-clipped global GeoJSON fill. The View draws
-a dark screen-sized mask every frame and cuts out only actual explored
-resolution-13 H3 geographic polygons, reprojected using the *current* map
-camera. The opaque baseline exists before history loads, during map motion,
-and while the overlay worker is busy: no uncovered strip can arise at a
-viewport or vector-tile boundary.
+V1 uses an inward source-bounded silhouette, with a projected source halo
+covering its full filtering radius. V2 uses a signed-distance field and
+source-bounded smoothing. V3 additionally draws accepted GPS route ribbons.
+V4 uses a separate organic shape filter with a nominal 2.5 m cosmetic
+exterior allowance and GPS ribbons. These display experiments do not modify
+stored cells or area statistics. Physical visual and GPU acceptance, including
+subpixel sampling and the exterior allowance, is still required.
 
-The overlay worker queries a 0.1-degree spatial index for exact res-13 cells
-near the viewport, then merges their edges into connected H3 multipolygons.
-**No parent aggregation or zoom-based area enlargement is allowed.** A
-subpixel visited footprint is drawn with ordinary Android anti-aliasing
-rather than expanded to an entire parent hexagon. Visible gradients are
-screen-space strokes that darken the edge of visited territory; they never
-subtract more area from the black mask. Rounded line joins visually soften
-tiny H3 corners. During fast motion an uncached visited area may briefly
-remain dark until its exact geometry arrives, but unknown land stays dark.
+The tile cache and worker queue are bounded by the existing rendering policy.
+Generation ownership prevents obsolete completions from replacing current
+work. The spatial query also has a cell-count limit; exceeding it is not
+evidence of complete rendering. See the release-candidate QA for dense-history
+and seam checks. Window FrameMetrics and worker timings do not measure actual
+MapLibre GPU presentation FPS.
 
-The overlay records its vector cutouts and five border shades once per
-viewport into an Android API 29+ hardware RenderNode display list, not a
-screen-quantized bitmap. During camera movement MapLibre supplies a
-four-corner projective transform; a single cached display-list draw
-replaces five full-path redraws on every camera frame. The native
-renderer rasterizes the vector commands at the current zoom, so the
-old bitmap safety policy cannot hide a visited trail. A new viewport
-may still be dark until its precise H3 geometry loads; the previous traced
-path stays spatially anchored through the camera transform.
-
-Each dev test build is explicitly labelled `0.5.0-dev.16+g<sha>` using
-the GitHub commit SHA, with an incremented Android versionCode. The
-uploaded APK artifact name contains the same commit identity.
-
-The renderer caps its native H3 polygon union at 20,000 exact cells per
-viewport. Exceeding that safety limit preserves the previously loaded,
-geographically anchored exact vector paths instead of blinking existing
-visited routes dark. Unknown map pixels stay covered by the base fog;
-no larger synthetic H3 parents are ever substituted. This high-density fallback
-requires physical performance testing; future optimization can use exact
-tile-based raster masks without changing the permanent user history.
-The old nested H3-gradient-band GeoJSON sources have been removed.
+Development builds identify their source SHA and versionCode. The GitHub CI
+qualifies the exact candidate revision; publication is a separate guarded
+operation. Historical renderer implementations and previous test versions
+remain in Git history.
 
 ## Storage model
 
@@ -125,8 +101,10 @@ first-seen timestamp because that information did not previously exist.
 - newly discovered cell count
 - provenance/source
 
-An active session UUID is retained in lightweight app state so an Android service
-restart can continue the same session.
+A local active session UUID is retained in lightweight app state for service
+restart. Restored open sessions cannot resume; unknown end timestamps remain
+unknown, and only a service-confirmed live local session contributes a growing
+duration.
 
 ### `gps_points`
 
@@ -176,7 +154,9 @@ the same discovery scanner can query the `poi` source layer online or offline.
 
 Version 3 backups are streaming JSON and contain cells, sessions, GPS points, and
 persistent discoveries. Import validates the complete file before restore and uses
-stable IDs plus conflict-ignore inserts so repeated restoration is safe.
+one Room transaction with stable IDs and conflict-ignore inserts so repeated
+restoration is idempotent. Existing rows win; this is not reconciliation of
+conflicting session snapshots.
 
 The PMTiles basemap itself is intentionally not included in a Roamglyph backup:
 maps can be very large and are replaceable presentation data, while exploration

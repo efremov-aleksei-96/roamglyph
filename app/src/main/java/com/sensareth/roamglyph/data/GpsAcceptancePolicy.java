@@ -24,6 +24,22 @@ public final class GpsAcceptancePolicy {
                     && fixElapsedNanos <= lastAcceptedElapsedNanos);
     }
 
+    public static boolean hasValidCoordinates(double latitude, double longitude) {
+        return Double.isFinite(latitude) && Double.isFinite(longitude)
+                && latitude >= -90.0 && latitude <= 90.0
+                && longitude >= -180.0 && longitude <= 180.0;
+    }
+
+    @Nullable
+    static Float finiteSpeedOrNull(float speed) {
+        return Float.isFinite(speed) ? speed : null;
+    }
+
+    @Nullable
+    static Double finiteAltitudeOrNull(double altitude) {
+        return Double.isFinite(altitude) ? altitude : null;
+    }
+
     @Nullable
     public static String rejectionReason(
             long timestampMs,
@@ -32,12 +48,21 @@ public final class GpsAcceptancePolicy {
             float accuracyM,
             @Nullable GpsPointEntity previousAccepted
     ) {
-        if (!Double.isFinite(latitude)
-                || !Double.isFinite(longitude)
-                || latitude < -90.0
-                || latitude > 90.0
-                || longitude < -180.0
-                || longitude > 180.0) {
+        return rejectionReason(timestampMs, latitude, longitude, accuracyM,
+                previousAccepted, 0L, 0L);
+    }
+
+    @Nullable
+    static String rejectionReason(
+            long timestampMs,
+            double latitude,
+            double longitude,
+            float accuracyM,
+            @Nullable GpsPointEntity previousAccepted,
+            long fixElapsedNanos,
+            long previousElapsedNanos
+    ) {
+        if (!hasValidCoordinates(latitude, longitude)) {
             return "invalid_coordinate";
         }
 
@@ -51,10 +76,13 @@ public final class GpsAcceptancePolicy {
 
         if (previousAccepted == null) return null;
 
-        // Wall-clock timestamps may jump backwards after clock correction.
-        // Monotonic age/ordering is validated separately with isStaleFix.
-        long elapsedMs = timestampMs - previousAccepted.timestampMs;
-        if (elapsedMs <= 0L) return null;
+        // A live predecessor and its monotonic time are from the same boot.
+        // After process restart only the persisted wall-clock timestamp remains.
+        double elapsedSeconds = previousElapsedNanos > 0L
+                && fixElapsedNanos > previousElapsedNanos
+                ? (fixElapsedNanos - previousElapsedNanos) / 1_000_000_000.0
+                : (timestampMs - previousAccepted.timestampMs) / 1000.0;
+        if (elapsedSeconds <= 0.0) return null;
 
         double distanceM = distanceMeters(
                 previousAccepted.latitude,
@@ -62,7 +90,6 @@ public final class GpsAcceptancePolicy {
                 latitude,
                 longitude
         );
-        double elapsedSeconds = elapsedMs / 1000.0;
         double derivedSpeedMps = distanceM / elapsedSeconds;
         double uncertaintyM = Math.max(
                 100.0,

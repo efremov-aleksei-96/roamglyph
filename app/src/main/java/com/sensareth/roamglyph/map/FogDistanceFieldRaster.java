@@ -82,30 +82,23 @@ final class FogDistanceFieldRaster {
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeCap(Paint.Cap.ROUND);
                 paint.setStrokeJoin(Paint.Join.ROUND);
-                paint.setStrokeWidth(Math.max(1f, diameter * 2.4f));
+                paint.setStrokeWidth(diameter * 2.4f);
                 canvas.drawPath(gpsCorridor, paint);
             }
 
             int[] pixels = new int[workSize * workSize];
             work.getPixels(pixels, 0, workSize, 0, 0, workSize, workSize);
+            // Preserve the original anti-aliased geographic mask before the
+            // inward SDF modifies it. Final smoothing must not open any
+            // pixel outside that mask, especially at coarse map zoom.
+            byte[] sourceAlpha = new byte[pixels.length];
+            for (int i = 0; i < pixels.length; i++) {
+                sourceAlpha[i] = (byte) (pixels[i] >>> 24);
+            }
             FogSignedDistanceField.renderInPlace(
                     pixels, workSize, workSize, feather, cancelled);
-            // Small, bounded exterior feather: unlike the previous V2
-            // source-clipped stencil, this is allowed to cross H3 outlines by
-            // <= roughly two raster pixels. Never changes saved exploration.
-            int[] smoothed = pixels.clone();
-            for (int y = 1; y < workSize-1; y++) {
-                if (cancelled.getAsBoolean()) throw new java.util.concurrent.CancellationException();
-                for (int x = 1; x < workSize-1; x++) {
-                    int idx = y*workSize+x;
-                    int center = pixels[idx] >>> 24;
-                    int total = center * 4;
-                    total += (pixels[idx-1] >>> 24) + (pixels[idx+1] >>> 24);
-                    total += (pixels[idx-workSize] >>> 24) + (pixels[idx+workSize] >>> 24);
-                    int softened = Math.min(255, Math.max(center, total / 8));
-                    smoothed[idx] = (softened << 24) | 0xFFFFFF;
-                }
-            }
+            int[] smoothed = FogSignedDistanceField.softenWithinSource(
+                    pixels, sourceAlpha, workSize, workSize, cancelled);
             work.setPixels(smoothed, 0, workSize, 0, 0, workSize, workSize);
 
             // Off-tile sampling halo is stripped only AFTER the distance

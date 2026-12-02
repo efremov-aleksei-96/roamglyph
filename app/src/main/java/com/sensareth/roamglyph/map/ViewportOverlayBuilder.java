@@ -49,21 +49,20 @@ public final class ViewportOverlayBuilder {
             double west,
             double zoom
     ) {
+        return build(h3, coverage, north, east, south, west, zoom, 0);
+    }
+
+    @NonNull
+    static Result build(@NonNull H3Core h3, @NonNull ExplorationCoverageIndex coverage,
+                        double north, double east, double south, double west,
+                        double zoom, int sourceHaloPx) {
         if (!Double.isFinite(zoom) || !validBounds(north, east, south, west)) {
             return Result.dark();
         }
 
-        double latPadding = (north - south) * VIEWPORT_PADDING;
-        double lngPadding = (east - west) * VIEWPORT_PADDING;
-        Set<String> cells = coverage.cellsInBounds(
-                h3,
-                SOURCE_RESOLUTION,
-                Math.min(85.0, north + latPadding),
-                Math.min(180.0, east + lngPadding),
-                Math.max(-85.0, south - latPadding),
-                Math.max(-180.0, west - lngPadding),
-                MAX_RENDERED_CELLS
-        );
+        double[] bounds = paddedBounds(north, east, south, west, zoom, sourceHaloPx);
+        Set<String> cells = coverage.cellsInBounds(h3, SOURCE_RESOLUTION,
+                bounds[0], bounds[1], bounds[2], bounds[3], MAX_RENDERED_CELLS);
 
         if (!withinGeometryBudget(cells.size())) return Result.overBudget();
         if (cells.isEmpty()) return new Result(Collections.emptyList(), 0);
@@ -85,6 +84,48 @@ public final class ViewportOverlayBuilder {
             // Keep cached geography and retry on the next tile request.
             return Result.overBudget();
         }
+    }
+
+    /** Geographic query must cover the actual projected raster halo. */
+    static double[] paddedBounds(double north, double east, double south, double west,
+                                 double zoom, int sourceHaloPx) {
+        double latPadding = (north - south) * VIEWPORT_PADDING;
+        double lngPadding = (east - west) * VIEWPORT_PADDING;
+        double n = north + latPadding, e = east + lngPadding;
+        double s = south - latPadding, w = west - lngPadding;
+        if (sourceHaloPx > 0) {
+            int z = (int) zoom; // Tile caller supplies an integral world zoom.
+            n = Math.max(n, FogWorldTileScheme.latitudeForY(
+                    FogWorldTileScheme.latitudeY(north, z) - sourceHaloPx, z));
+            s = Math.min(s, FogWorldTileScheme.latitudeForY(
+                    FogWorldTileScheme.latitudeY(south, z) + sourceHaloPx, z));
+            e = Math.max(e, FogWorldTileScheme.longitudeForX(
+                    FogWorldTileScheme.longitudeX(east, z) + sourceHaloPx, z));
+            w = Math.min(w, FogWorldTileScheme.longitudeForX(
+                    FogWorldTileScheme.longitudeX(west, z) - sourceHaloPx, z));
+        }
+        return new double[]{Math.min(85.0, n), Math.min(180.0, e),
+                Math.max(-85.0, s), Math.max(-180.0, w)};
+    }
+
+    // The raster projection is not longitude-wrapped. Reject the entire
+    // polygon (including its holes) if it crosses the unsupported seam.
+    // Never fill a long planar edge through unvisited geography.
+    static boolean canProjectPolygon(List<List<LatLng>> polygon) {
+        if (polygon.isEmpty()) return false;
+        double west = 180.0, east = -180.0;
+        for (List<LatLng> ring : polygon) {
+            if (ring.size() < 3) return false;
+            for (LatLng point : ring) {
+                if (!Double.isFinite(point.lat) || !Double.isFinite(point.lng)
+                        || Math.abs(point.lat) > 90.0 || Math.abs(point.lng) > 180.0) {
+                    return false;
+                }
+                west = Math.min(west, point.lng);
+                east = Math.max(east, point.lng);
+            }
+        }
+        return east - west <= 180.0;
     }
 
     /** A pure-Java, exactly-once partition of the authoritative H3 cells. */

@@ -39,9 +39,17 @@ public final class BackupManager {
     private BackupManager() {
     }
 
-    public static void exportBackup(
+    public static ExportResult exportBackup(
             @NonNull OutputStream output,
             @NonNull ExplorationRepository repository
+    ) throws IOException {
+        // Every count and page must describe the same committed database state.
+        return repository.runBackupTransaction(() -> writeSnapshot(output, repository));
+    }
+
+    private static ExportResult writeSnapshot(
+            OutputStream output,
+            ExplorationRepository repository
     ) throws IOException {
         JsonWriter writer = new JsonWriter(new OutputStreamWriter(
                 new BufferedOutputStream(output),
@@ -54,10 +62,16 @@ public final class BackupManager {
             writer.name("version").value(BACKUP_VERSION);
             writer.name("h3_resolution").value(H3_RESOLUTION);
             writer.name("exported_at_ms").value(System.currentTimeMillis());
-            writer.name("cell_count").value(repository.countVisitedCells());
-            writer.name("session_count").value(repository.countSessions());
-            writer.name("gps_point_count").value(repository.countGpsPoints());
-            writer.name("discovery_count").value(repository.countDiscoveries());
+            ExportResult result = new ExportResult(
+                    repository.countVisitedCells(),
+                    repository.countSessions(),
+                    repository.countGpsPoints(),
+                    repository.countDiscoveries()
+            );
+            writer.name("cell_count").value(result.cells);
+            writer.name("session_count").value(result.sessions);
+            writer.name("gps_point_count").value(result.gpsPoints);
+            writer.name("discovery_count").value(result.discoveries);
 
             writer.name("visited_cells");
             writer.beginArray();
@@ -117,6 +131,7 @@ public final class BackupManager {
 
             writer.endObject();
             writer.flush();
+            return result;
         } finally {
             writer.close();
         }
@@ -157,32 +172,33 @@ public final class BackupManager {
             @NonNull H3Core h3
     ) throws IOException {
         Header header = validate(file, h3);
+        return repository.runBackupTransaction(() -> {
+            if (LEGACY_FORMAT.equals(header.format)) {
+                return importLegacyV1(file, repository, h3);
+            }
 
-        if (LEGACY_FORMAT.equals(header.format)) {
-            return importLegacyV1(file, repository, h3);
-        }
+            if (!BACKUP_FORMAT.equals(header.format)
+                    || (header.version != PREVIOUS_BACKUP_VERSION
+                    && header.version != BACKUP_VERSION)) {
+                throw new IOException("Unsupported Roamglyph backup");
+            }
 
-        if (!BACKUP_FORMAT.equals(header.format)
-                || (header.version != PREVIOUS_BACKUP_VERSION
-                && header.version != BACKUP_VERSION)) {
-            throw new IOException("Unsupported Roamglyph backup");
-        }
+            int newCells = importV2Cells(file, repository);
+            int newSessions = importV2Sessions(file, repository);
+            long newPoints = importV2Points(file, repository);
+            int newDiscoveries = header.version >= 3
+                    ? importV3Discoveries(file, repository)
+                    : 0;
 
-        int newCells = importV2Cells(file, repository);
-        int newSessions = importV2Sessions(file, repository);
-        long newPoints = importV2Points(file, repository);
-        int newDiscoveries = header.version >= 3
-                ? importV3Discoveries(file, repository)
-                : 0;
-
-        return new ImportResult(
-                newCells,
-                repository.countVisitedCells(),
-                newSessions,
-                newPoints,
-                newDiscoveries,
-                0
-        );
+            return new ImportResult(
+                    newCells,
+                    repository.countVisitedCells(),
+                    newSessions,
+                    newPoints,
+                    newDiscoveries,
+                    0
+            );
+        });
     }
 
     private static Header validate(File file, H3Core h3) throws IOException {
@@ -244,8 +260,8 @@ public final class BackupManager {
                             while (reader.hasNext()) {
                                 GpsPointEntity point = readGpsPoint(reader);
                                 pointSessionIds.add(point.sessionId);
-                                if (point.acceptedForExploration && point.h3 != null) {
-                                    validateCell(h3, point.h3);
+                                if (point.acceptedForExploration) {
+                                    validateAcceptedPointCell(h3, point);
                                 }
                             }
                             reader.endArray();
@@ -295,16 +311,16 @@ public final class BackupManager {
         return header;
     }
 
-    private static Header readHeader(File file) throws IOException {
+    static Header readHeader(File file) throws IOException {
         String format = null;
         int version = -1;
         int resolution = -1;
+        Set<String> fields = new HashSet<>();
 
         try (JsonReader reader = newReader(file)) {
             reader.beginObject();
             while (reader.hasNext()) {
-                String name = reader.nextName();
-                switch (name) {
+                switch (uniqueField(reader, fields)) {
                     case "format":
                         format = reader.nextString();
                         break;
@@ -319,6 +335,9 @@ public final class BackupManager {
                 }
             }
             reader.endObject();
+            if (reader.peek() != JsonToken.END_DOCUMENT) {
+                throw new IOException("Trailing data after backup document");
+            }
         } catch (IllegalStateException | NumberFormatException error) {
             throw new IOException("Malformed Roamglyph backup header", error);
         }
@@ -588,7 +607,7 @@ public final class BackupManager {
         writer.endObject();
     }
 
-    private static VisitedCellEntity readVisitedCell(
+    static VisitedCellEntity readVisitedCell(
             JsonReader reader,
             @Nullable String sourceOverride
     ) throws IOException {
@@ -596,9 +615,10 @@ public final class BackupManager {
         Long firstSeenAtMs = null;
         String source = "unknown";
 
+        Set<String> fields = new HashSet<>();
         reader.beginObject();
         while (reader.hasNext()) {
-            switch (reader.nextName()) {
+            switch (uniqueField(reader, fields)) {
                 case "h3":
                     h3 = reader.nextString();
                     break;
@@ -620,7 +640,7 @@ public final class BackupManager {
         return new VisitedCellEntity(h3, firstSeenAtMs, source);
     }
 
-    private static SessionEntity readSession(
+    static SessionEntity readSession(
             JsonReader reader,
             boolean imported
     ) throws IOException {
@@ -632,9 +652,10 @@ public final class BackupManager {
         long newCells = 0L;
         String source = "unknown";
 
+        Set<String> fields = new HashSet<>();
         reader.beginObject();
         while (reader.hasNext()) {
-            switch (reader.nextName()) {
+            switch (uniqueField(reader, fields)) {
                 case "session_id":
                     id = reader.nextString();
                     break;
@@ -664,7 +685,8 @@ public final class BackupManager {
         reader.endObject();
 
         if (id == null || id.isBlank()) throw new IOException("Missing session id");
-        if (started <= 0L || distance < 0.0 || acceptedPoints < 0L || newCells < 0L) {
+        if (started <= 0L || !Double.isFinite(distance) || distance < 0.0
+                || acceptedPoints < 0L || newCells < 0L) {
             throw new IOException("Invalid session");
         }
 
@@ -681,7 +703,7 @@ public final class BackupManager {
         );
     }
 
-    private static GpsPointEntity readGpsPoint(JsonReader reader) throws IOException {
+    static GpsPointEntity readGpsPoint(JsonReader reader) throws IOException {
         String pointId = null;
         String sessionId = null;
         long timestamp = 0L;
@@ -695,9 +717,10 @@ public final class BackupManager {
         String h3 = null;
         String rejection = null;
 
+        Set<String> fields = new HashSet<>();
         reader.beginObject();
         while (reader.hasNext()) {
-            switch (reader.nextName()) {
+            switch (uniqueField(reader, fields)) {
                 case "point_id":
                     pointId = reader.nextString();
                     break;
@@ -764,7 +787,7 @@ public final class BackupManager {
         return point;
     }
 
-    private static DiscoveryEntity readDiscovery(JsonReader reader) throws IOException {
+    static DiscoveryEntity readDiscovery(JsonReader reader) throws IOException {
         String id = null;
         String name = null;
         String category = null;
@@ -775,9 +798,10 @@ public final class BackupManager {
         Long discoveredAtMs = null;
         String source = "unknown";
 
+        Set<String> fields = new HashSet<>();
         reader.beginObject();
         while (reader.hasNext()) {
-            switch (reader.nextName()) {
+            switch (uniqueField(reader, fields)) {
                 case "discovery_id":
                     id = reader.nextString();
                     break;
@@ -832,16 +856,21 @@ public final class BackupManager {
         );
     }
 
+    private static String uniqueField(JsonReader reader, Set<String> fields) throws IOException {
+        String name = reader.nextName();
+        if (!fields.add(name)) {
+            throw new IOException("Duplicate backup field: " + name);
+        }
+        return name;
+    }
+
     private static void validatePoint(GpsPointEntity point) throws IOException {
         if (point.timestampMs <= 0L
-                || !Double.isFinite(point.latitude)
-                || !Double.isFinite(point.longitude)
-                || point.latitude < -90.0
-                || point.latitude > 90.0
-                || point.longitude < -180.0
-                || point.longitude > 180.0
+                || !GpsAcceptancePolicy.hasValidCoordinates(point.latitude, point.longitude)
                 || !Float.isFinite(point.accuracyM)
-                || point.accuracyM < 0f) {
+                || point.accuracyM < 0f
+                || (point.speedMps != null && !Float.isFinite(point.speedMps))
+                || (point.altitudeM != null && !Double.isFinite(point.altitudeM))) {
             throw new IOException("Invalid GPS point");
         }
 
@@ -883,13 +912,31 @@ public final class BackupManager {
         }
     }
 
-    private static void validateCell(H3Core h3, String cell) throws IOException {
+    // Accepted points are recorded with their containing resolution-13 cell.
+    static void validateAcceptedPointCell(H3Core h3, GpsPointEntity point) throws IOException {
+        validateCell(h3, point.h3);
+        try {
+            synchronized (h3) {
+                if (!h3.latLngToCellAddress(point.latitude, point.longitude, H3_RESOLUTION)
+                        .equals(point.h3)) {
+                    throw new IOException("Accepted GPS point H3 does not match coordinates");
+                }
+            }
+        } catch (RuntimeException error) {
+            throw new IOException("Invalid GPS point H3", error);
+        }
+    }
+
+    // Package-private for host-JVM H3 regression tests.
+    static void validateCell(H3Core h3, String cell) throws IOException {
         if (cell == null || cell.isBlank()) throw new IOException("Blank H3 cell");
         try {
             synchronized (h3) {
-                h3.cellToBoundary(cell);
+                if (!h3.isValidCell(cell) || h3.getResolution(cell) != H3_RESOLUTION) {
+                    throw new IOException("Invalid H3 resolution-13 cell");
+                }
             }
-        } catch (Throwable error) {
+        } catch (RuntimeException error) {
             throw new IOException("Invalid H3 cell", error);
         }
     }
@@ -946,13 +993,27 @@ public final class BackupManager {
         return reader.nextString();
     }
 
-    private static final class Header {
+    static final class Header {
         final String format;
         final int version;
 
         Header(String format, int version) {
             this.format = format;
             this.version = version;
+        }
+    }
+
+    public static final class ExportResult {
+        public final int cells;
+        public final int sessions;
+        public final long gpsPoints;
+        public final int discoveries;
+
+        ExportResult(int cells, int sessions, long gpsPoints, int discoveries) {
+            this.cells = cells;
+            this.sessions = sessions;
+            this.gpsPoints = gpsPoints;
+            this.discoveries = discoveries;
         }
     }
 

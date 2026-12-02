@@ -1,6 +1,7 @@
 package com.sensareth.roamglyph.data;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.room.Dao;
 import androidx.room.Insert;
 import androidx.room.OnConflictStrategy;
@@ -57,11 +58,13 @@ public interface ExplorationDao {
 
     @Query(
             "SELECT COALESCE(SUM(" +
-            "CASE WHEN COALESCE(ended_at_ms, :nowMs) >= started_at_ms " +
-            "THEN COALESCE(ended_at_ms, :nowMs) - started_at_ms ELSE 0 END" +
+            "CASE WHEN ended_at_ms IS NOT NULL " +
+            "THEN MAX(0, ended_at_ms - started_at_ms) " +
+            "WHEN source = 'local' AND session_id = :activeSessionId " +
+            "THEN MAX(0, :nowMs - started_at_ms) ELSE 0 END" +
             "), 0) FROM sessions"
     )
-    long sumTrackedDurationMs(long nowMs);
+    long sumTrackedDurationMs(long nowMs, @Nullable String activeSessionId);
 
     @Query("UPDATE sessions SET ended_at_ms = :endedAtMs WHERE session_id = :sessionId AND ended_at_ms IS NULL")
     int endSession(@NonNull String sessionId, long endedAtMs);

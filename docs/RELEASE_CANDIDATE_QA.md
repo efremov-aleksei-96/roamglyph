@@ -36,7 +36,7 @@ matrix or exact restored counts. Those remain required below.
 | Background GPS | Start, turn screen off, move 500 m | H3 cells accumulate while foreground service stays active |
 | Bicycle | Ride at varying speeds, including hill climbs | Reasonable route with no systematic false reveals |
 | Accuracy | Temporarily obstruct GPS / go indoors | Poor fixes do not produce remote clusters |
-| Location toggle | Disable Android Location; re-enable later | UI shows `Location disabled`, then resumes |
+| Location toggle | Disable Android Location; re-enable later, including while Activity is backgrounded | UI shows `Location disabled`; tracking resumes fixes without a new Start |
 | Fog (dev.24 physical acceptance) | Quickly pan left/right twice across the same explored route, then pinch to city and street zoom | Smoothly registered world tiles; no newly exposed unvisited land, no rectangular cuts or H3-staircase glare, no repeatable UI stalls after cache warmup |
 | Dense-coverage overview (dev.29 Pixel regression) | With 29,831+ res-13 cells, zoom out around Yerevan from z14 to z12.8, wait, pan away and return; repeat with tracking on and off | Exact already visited routes remain visible after tiles load; no permanently dark city blocks, no falsely revealed roads, no need to toggle Fog/restart |
 | Zoom accuracy | Compare a thin discovered trail at street/city/country zoom | Never expand partial H3 parents; visited area gets smaller in screen pixels as expected and can become subpixel |
@@ -63,9 +63,11 @@ matrix or exact restored counts. Those remain required below.
 | GPX | Export the short session to a document provider | GPX opens in another GPX-capable app; chronological route and timestamps present |
 | Full backup | Stop tracking, export JSON v3; import twice | Sessions, cells, points, Discoveries restored; second import has no duplicates |
 | Old backup | Import a version-1 cell-only JSON and a version-2 backup | Old history remains valid and metadata are not invented |
-| Offline map deletion | Remove local PMTiles file | Reverts to online safely; no history deleted |
+| Offline map deletion | Disable internet, remove local PMTiles; repeat across Activity recreation, then import another map | File removal does not wait for online style; overlapping file changes are refused; latest completed map state is reloaded; no history deleted |
+| Automatic benchmark isolation | Let normal POI scanning settle, pause tracking, run automatic camera sweep with Discoveries enabled, including map recreation | Benchmark camera targets do not initiate discovery scans or writes, GPS/history unchanged; normal scanning resumes after the original map returns; an already executing pre-benchmark scan may finish |
 | Battery/process | Run a typical extended ride | No unexpected exit, repeated freezes, or unusual battery drain |
 | Restart | Force-close/open while recording; stop from notification | Recoverable state; stopping terminates foreground tracking |
+| Rapid tracking commands | Start, immediately Stop, then Start again before the first session initialization or close completes; repeat Stop from notification | Earlier queued fixes stay with their original session; no post-stop callback enters the new session, old close cannot stop the new run, final Stop closes the right session |
 
 ## Renderer V2 prototype (dev.30)
 
@@ -112,6 +114,30 @@ GitHub Actions must pass on the **exact release candidate head**:
 - AOSP Activity launch + HistoryActivity launch.
 
 These automated checks do **not** guarantee runtime behavior on a physical device.
+The serial tracking-queue regressions cover command ordering, delayed initialization,
+failed initialization, duplicate Stop and abandonment without a fabricated end.
+They do not qualify Android service callbacks or real provider availability changes.
+
+The automated backup suite includes a four-table stable-key conflict test and
+a 30,000-cell / 1,001-session / 1,001-point / 1,001-discovery paged export.
+The dense fixture uses synthetic storage IDs and does not qualify native H3 or
+maximum supported history size. Its measured export time is environment-specific.
+The native v1/v2/v3 restore-and-repeat case runs only on an isolated ARM/ARM64
+Android test target, where H3 loader failure is a test failure. The pinned
+H3 Android 4.5.0 library does not ship x86_64 native code. The existing x86_64
+smoke job verifies the emulator ABI and excludes exactly this native-only
+method; all thirteen required Android cases remain mandatory. Missing or skipped
+native evidence is not acceptance. On a compatible disposable ARM target, run
+the native case explicitly (not on a user's installed app or real history):
+
+```sh
+gradle --no-daemon :app:connectedDebugAndroidTest '-Pandroid.testInstrumentationRunnerArguments.class=com.sensareth.roamglyph.data.BackupCompatibilityTest#nativeArmV1V2V3RestoreAndRepeat'
+python3 scripts/check-runtime-smoke.py --native-results
+```
+
+Use fresh test results for the exact source SHA. The selected native method
+fails on an incompatible ABI or loader failure; the native evidence gate
+requires successful execution, never a skip.
 
 ## Before pushing the stable tag
 

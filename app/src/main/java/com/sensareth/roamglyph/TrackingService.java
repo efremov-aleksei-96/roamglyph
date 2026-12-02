@@ -14,6 +14,8 @@ import android.location.LocationListener;
 import android.location.LocationManager;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.os.Handler;
+import android.util.Log;
 import android.os.Looper;
 
 import androidx.annotation.NonNull;
@@ -23,15 +25,19 @@ import androidx.core.app.ServiceCompat;
 import androidx.core.content.ContextCompat;
 
 import com.sensareth.roamglyph.data.ExplorationRepository;
+import com.sensareth.roamglyph.data.GpsAcceptancePolicy;
 import com.sensareth.roamglyph.data.TrackingResult;
 import com.uber.h3core.H3Core;
 
 import java.util.Locale;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.List;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
-public final class TrackingService extends Service implements LocationListener {
+public final class TrackingService extends Service {
     public static final String ACTION_START = "com.sensareth.roamglyph.action.START";
+    public static final String ACTION_RESUME = "com.sensareth.roamglyph.action.RESUME";
     public static final String ACTION_STOP = "com.sensareth.roamglyph.action.STOP";
     public static final String ACTION_STATE_CHANGED =
             "com.sensareth.roamglyph.action.STATE_CHANGED";
@@ -54,9 +60,26 @@ public final class TrackingService extends Service implements LocationListener {
     private LocationManager locationManager;
     private VisitedStore state;
     private ExplorationRepository repository;
-    private ExecutorService dataExecutor;
+    // A replacement Service instance must queue behind any old in-flight writes.
+    // No idle core thread remains after the queue drains.
+    private static final ThreadPoolExecutor DATA_EXECUTOR = new ThreadPoolExecutor(
+            0, 1, 30L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private H3Core h3;
-    private boolean updatesStarted;
+    private TrackingRun activeRun;
+    private TrackingRun closingRun;
+    private LocationListener activeListener;
+    private int latestStartId;
+    private boolean destroyed;
+    // Process-local confirmation, never restored from a backup or preferences.
+    private static volatile TrackingService historyOwner;
+    @Nullable private volatile String historySessionId;
+
+    @Nullable
+    public static String activeHistorySessionId() {
+        TrackingService owner = historyOwner;
+        return owner != null && owner.state.isTrackingActive() ? owner.historySessionId : null;
+    }
 
     @Override
     public void onCreate() {
@@ -64,7 +87,6 @@ public final class TrackingService extends Service implements LocationListener {
         locationManager = getSystemService(LocationManager.class);
         state = new VisitedStore(this);
         repository = new ExplorationRepository(this);
-        dataExecutor = Executors.newSingleThreadExecutor();
 
         try {
             h3 = H3Core.newSystemInstance();
@@ -73,46 +95,83 @@ public final class TrackingService extends Service implements LocationListener {
         }
 
         createNotificationChannel();
+        historyOwner = this;
     }
 
     @Override
     public int onStartCommand(@Nullable Intent intent, int flags, int startId) {
+        latestStartId = startId;
         String action = intent == null ? ACTION_START : intent.getAction();
-
-        if (ACTION_STOP.equals(action)) {
-            stopExploration();
+        boolean resuming = intent == null || ACTION_RESUME.equals(action);
+        if (ACTION_STOP.equals(action) || (resuming && !state.isTrackingActive())) {
+            stopExploration(startId);
             return START_NOT_STICKY;
         }
-
         if (h3 == null || !hasLocationPermission()) {
-            state.setTrackingActive(false);
-            broadcastState(null, false, false, null);
-            stopSelf();
+            stopExploration(startId);
             return START_NOT_STICKY;
         }
+        try {
+            promoteToForeground(state.getVisitedCountCache());
+        } catch (RuntimeException error) {
+            Log.e("RoamGlyph", "Cannot start location foreground service", error);
+            stopExploration(startId);
+            return START_NOT_STICKY;
+        }
+        if (activeRun != null) {
+            // Activity resume or a repeated Start is not a new tracking session.
+            broadcastState(null, true, false, null);
+            return START_STICKY;
+        }
 
-        promoteToForeground(state.getVisitedCountCache());
-        state.setTrackingActive(true);
-        startLocationUpdates();
-        broadcastState(null, true, false, null);
-
-        dataExecutor.execute(() -> {
-            repository.migrateLegacyCellsIfNeeded(state);
-
-            if (!state.isTrackingActive()) return;
-
-            String sessionId = repository.ensureSession(
-                    state.getActiveSessionId(),
-                    System.currentTimeMillis()
-            );
-            state.setActiveSessionId(sessionId);
-
-            int total = repository.countVisitedCells();
-            state.setVisitedCountCache(total);
-            updateNotification(total);
+        String resumeId = state.isTrackingActive() ? state.getActiveSessionId() : null;
+        long startedAtMs = System.currentTimeMillis();
+        TrackingRun run = new TrackingRun(DATA_EXECUTOR);
+        activeRun = run;
+        if (!registerLocationUpdates(run)) {
+            stopExploration(startId);
+            return START_NOT_STICKY;
+        }
+        state.setTrackingSession(true, resumeId);
+        run.start(() -> {
+            try {
+                repository.migrateLegacyCellsIfNeeded(state);
+                return repository.ensureSession(resumeId, startedAtMs);
+            } catch (RuntimeException error) {
+                Log.e("RoamGlyph", "Cannot initialize tracking session", error);
+                return null;
+            }
+        }, sessionId -> {
+            int count = -1;
+            if (sessionId != null) {
+                try {
+                    count = repository.countVisitedCells();
+                } catch (RuntimeException error) {
+                    Log.e("RoamGlyph", "Cannot refresh tracking count", error);
+                }
+            }
+            final int total = count;
+            mainHandler.post(() -> {
+                if (!isCurrent(run)) return;
+                if (sessionId == null) {
+                    stopExploration(latestStartId);
+                    return;
+                }
+                state.setActiveSessionId(sessionId);
+                historySessionId = sessionId;
+                if (total >= 0) {
+                    state.setVisitedCountCache(total);
+                    updateNotification(total);
+                    broadcastState(null, true, true, null);
+                }
+            });
         });
-
+        broadcastState(null, true, false, null);
         return START_STICKY;
+    }
+
+    private boolean isCurrent(TrackingRun run) {
+        return !destroyed && activeRun == run && historyOwner == this;
     }
 
     private void promoteToForeground(int visitedCount) {
@@ -125,111 +184,101 @@ public final class TrackingService extends Service implements LocationListener {
         );
     }
 
-    private void startLocationUpdates() {
-        if (updatesStarted) return;
-
-        if (!isLocationEnabled()) {
-            broadcastState(null, false, false, null);
-            return;
-        }
-
-        boolean registered = false;
-
-        try {
-            if (hasFineLocationPermission()
-                    && locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                locationManager.requestLocationUpdates(
-                        LocationManager.GPS_PROVIDER,
-                        UPDATE_INTERVAL_MS,
-                        MIN_DISTANCE_M,
-                        this,
-                        Looper.getMainLooper()
-                );
-                registered = true;
+    private boolean registerLocationUpdates(TrackingRun run) {
+        if (locationManager == null || !hasLocationPermission()) return false;
+        LocationListener listener = new LocationListener() {
+            @Override public void onLocationChanged(@NonNull Location location) {
+                if (isCurrent(run) && isLocationEnabled()) receiveLocation(run, location);
             }
 
-            if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                locationManager.requestLocationUpdates(
-                        LocationManager.NETWORK_PROVIDER,
-                        UPDATE_INTERVAL_MS,
-                        MIN_DISTANCE_M,
-                        this,
-                        Looper.getMainLooper()
-                );
+            @Override public void onProviderEnabled(@NonNull String provider) {
+                if (isCurrent(run)) broadcastState(null, true, false, null);
+            }
+
+            @Override public void onProviderDisabled(@NonNull String provider) {
+                if (isCurrent(run)) broadcastState(null, false, false, null);
+            }
+
+            @Override @SuppressWarnings("deprecation")
+            public void onStatusChanged(String provider, int status, Bundle extras) {
+                // Legacy callback required on Android 10.
+            }
+        };
+        activeListener = listener;
+        boolean registered = false;
+        try {
+            // Keep subscriptions even while providers are disabled. Android
+            // delivers availability changes and resumes fixes when enabled.
+            List<String> providers = locationManager.getAllProviders();
+            if (hasFineLocationPermission() && providers.contains(LocationManager.GPS_PROVIDER)) {
+                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER,
+                        UPDATE_INTERVAL_MS, MIN_DISTANCE_M, listener, Looper.getMainLooper());
+                registered = true;
+            }
+            if (providers.contains(LocationManager.NETWORK_PROVIDER)) {
+                locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER,
+                        UPDATE_INTERVAL_MS, MIN_DISTANCE_M, listener, Looper.getMainLooper());
                 registered = true;
             }
         } catch (SecurityException error) {
-            stopExploration();
+            // Permission can be revoked between the check and either request.
+            Log.e("RoamGlyph", "Location permission revoked during registration", error);
+            removeLocationUpdates();
+            return false;
+        } catch (RuntimeException error) {
+            Log.e("RoamGlyph", "Cannot register location provider", error);
+            removeLocationUpdates();
+            return false;
+        }
+        if (!registered) removeLocationUpdates();
+        return registered;
+    }
+
+    private void removeLocationUpdates() {
+        LocationListener listener = activeListener;
+        activeListener = null;
+        if (listener == null || locationManager == null) return;
+        try {
+            locationManager.removeUpdates(listener);
+        } catch (RuntimeException ignored) {
+            // Late callbacks are guarded by their run identity.
+        }
+    }
+
+    private void receiveLocation(TrackingRun run, @NonNull Location location) {
+        if (!GpsAcceptancePolicy.hasValidCoordinates(
+                location.getLatitude(), location.getLongitude())) {
+            broadcastState(null, false, false, "invalid_coordinate");
             return;
         }
-
-        updatesStarted = registered;
-        if (!registered) {
-            broadcastState(null, false, false, null);
-        }
-    }
-
-    @Override
-    public void onLocationChanged(@NonNull Location location) {
         state.saveLastLocation(location);
         Location snapshot = new Location(location);
-
-        dataExecutor.execute(() -> processLocation(snapshot));
+        run.submit(sessionId -> processLocation(run, sessionId, snapshot));
     }
 
-    private void processLocation(@NonNull Location location) {
-        if (!state.isTrackingActive() || h3 == null) return;
-
-        repository.migrateLegacyCellsIfNeeded(state);
-
-        String sessionId = repository.ensureSession(
-                state.getActiveSessionId(),
-                System.currentTimeMillis()
-        );
-        if (!sessionId.equals(state.getActiveSessionId())) {
-            state.setActiveSessionId(sessionId);
+    private void processLocation(TrackingRun run, String sessionId, @NonNull Location location) {
+        try {
+            TrackingResult result = repository.recordLocation(sessionId, location, h3);
+            mainHandler.post(() -> {
+                if (destroyed) return;
+                if (!isCurrent(run)) {
+                    // A fix received before Stop may finish after the command.
+                    // Refresh coverage without publishing an old GPS position or
+                    // modifying the new run's active identity/notification.
+                    if (result.newCells > 0) broadcastState(null, true, true, null);
+                    return;
+                }
+                state.setVisitedCountCache(result.totalVisitedCells);
+                if (result.newCells > 0) updateNotification(result.totalVisitedCells);
+                broadcastState(location, result.accepted, result.newCells > 0,
+                        result.rejectionReason, result.newCellIds);
+            });
+        } catch (RuntimeException error) {
+            Log.e("RoamGlyph", "Cannot persist GPS fix", error);
+            mainHandler.post(() -> {
+                if (isCurrent(run)) stopExploration(latestStartId);
+            });
         }
-
-        TrackingResult result = repository.recordLocation(sessionId, location, h3);
-        state.setVisitedCountCache(result.totalVisitedCells);
-
-        if (result.newCells > 0) {
-            updateNotification(result.totalVisitedCells);
-        }
-
-        broadcastState(
-                location,
-                result.accepted,
-                result.newCells > 0,
-                result.rejectionReason,
-                result.newCellIds
-        );
-    }
-
-    @Override
-    public void onProviderEnabled(@NonNull String provider) {
-        if (!updatesStarted && hasLocationPermission()) {
-            startLocationUpdates();
-        }
-        broadcastState(null, true, false, null);
-    }
-
-    @Override
-    public void onProviderDisabled(@NonNull String provider) {
-        if (!isLocationEnabled()) {
-            try {
-                locationManager.removeUpdates(this);
-            } catch (SecurityException ignored) {
-            }
-            updatesStarted = false;
-        }
-        broadcastState(null, false, false, null);
-    }
-
-    @Override
-    @SuppressWarnings("deprecation")
-    public void onStatusChanged(String provider, int status, Bundle extras) {
-        // Retained for compatibility with the legacy LocationListener callback.
     }
 
     private void broadcastState(
@@ -284,27 +333,42 @@ public final class TrackingService extends Service implements LocationListener {
         sendBroadcast(update);
     }
 
-    private void stopExploration() {
-        try {
-            locationManager.removeUpdates(this);
-        } catch (SecurityException ignored) {
-        }
-
-        updatesStarted = false;
-        state.setTrackingActive(false);
-        String sessionId = state.getActiveSessionId();
-
+    private void stopExploration(int startId) {
+        long stoppedAtMs = System.currentTimeMillis();
+        TrackingRun run = activeRun;
+        activeRun = null;
+        removeLocationUpdates();
+        state.setTrackingSession(false, null);
+        historySessionId = null;
         broadcastState(null, true, false, null);
-        stopForeground(STOP_FOREGROUND_REMOVE);
 
-        if (dataExecutor != null) {
-            dataExecutor.execute(() -> {
-                repository.endSession(sessionId, System.currentTimeMillis());
-                state.clearActiveSessionId();
-            });
+        if (run == null) {
+            // A repeated Stop or obsolete Resume must not remove foreground
+            // protection while the most recent real run is still draining.
+            if (closingRun != null) return;
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelfResult(startId);
+            return;
         }
-
-        stopSelf();
+        closingRun = run;
+        Runnable complete = () -> mainHandler.post(() -> {
+            if (destroyed || closingRun != run) return;
+            closingRun = null;
+            if (activeRun != null) return;
+            // All accepted pre-stop work and the corresponding session close
+            // have drained. A newer Start must not be stopped by this callback.
+            broadcastState(null, true, true, null);
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelfResult(latestStartId);
+        });
+        run.stop(sessionId -> {
+            try {
+                repository.endSession(sessionId, stoppedAtMs);
+            } catch (RuntimeException error) {
+                // Preserve unknown end rather than inventing a successful close.
+                Log.e("RoamGlyph", "Cannot close tracking session", error);
+            }
+        }, complete);
     }
 
     private boolean hasLocationPermission() {
@@ -398,14 +462,13 @@ public final class TrackingService extends Service implements LocationListener {
 
     @Override
     public void onDestroy() {
-        try {
-            locationManager.removeUpdates(this);
-        } catch (SecurityException ignored) {
-        }
-
-        if (dataExecutor != null) {
-            dataExecutor.shutdown();
-        }
+        if (historyOwner == this) historyOwner = null;
+        historySessionId = null;
+        destroyed = true;
+        if (activeRun != null) activeRun.abandon();
+        activeRun = null;
+        closingRun = null;
+        removeLocationUpdates();
 
         super.onDestroy();
     }

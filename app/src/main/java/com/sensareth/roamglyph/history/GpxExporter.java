@@ -24,6 +24,17 @@ public final class GpxExporter {
             long throughTimestampMs,
             @NonNull String trackName
     ) throws IOException {
+        return repository.runBackupTransaction(() -> writeSnapshot(
+                output, repository, session, throughTimestampMs, trackName));
+    }
+
+    private static ExportResult writeSnapshot(
+            OutputStream output,
+            ExplorationRepository repository,
+            SessionEntity session,
+            long throughTimestampMs,
+            String trackName
+    ) throws IOException {
         long expectedPoints = repository.countAcceptedGpsPointsForSession(
                 session.sessionId,
                 throughTimestampMs

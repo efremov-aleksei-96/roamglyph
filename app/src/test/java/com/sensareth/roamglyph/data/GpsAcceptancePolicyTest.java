@@ -9,6 +9,28 @@ import static org.junit.Assert.assertTrue;
 
 public class GpsAcceptancePolicyTest {
     @Test
+    public void invalidCoordinatesNeverQualifyForPersistence() {
+        assertTrue(GpsAcceptancePolicy.hasValidCoordinates(-90, 180));
+        assertTrue(GpsAcceptancePolicy.hasValidCoordinates(90, -180));
+        assertFalse(GpsAcceptancePolicy.hasValidCoordinates(90.0001, 0));
+        assertFalse(GpsAcceptancePolicy.hasValidCoordinates(0, -180.0001));
+        assertFalse(GpsAcceptancePolicy.hasValidCoordinates(Double.NaN, 0));
+        assertFalse(GpsAcceptancePolicy.hasValidCoordinates(0, Double.POSITIVE_INFINITY));
+        assertEquals("invalid_coordinate", GpsAcceptancePolicy.rejectionReason(
+                1_000L, 91, 0, 5f, null));
+    }
+
+    @Test
+    public void nonFiniteOptionalMeasurementsAreOmitted() {
+        assertNull(GpsAcceptancePolicy.finiteSpeedOrNull(Float.NaN));
+        assertNull(GpsAcceptancePolicy.finiteSpeedOrNull(Float.POSITIVE_INFINITY));
+        assertNull(GpsAcceptancePolicy.finiteAltitudeOrNull(Double.NEGATIVE_INFINITY));
+        assertNull(GpsAcceptancePolicy.finiteAltitudeOrNull(Double.NaN));
+        assertEquals(Float.valueOf(5f), GpsAcceptancePolicy.finiteSpeedOrNull(5f));
+        assertEquals(Double.valueOf(-20.0), GpsAcceptancePolicy.finiteAltitudeOrNull(-20.0));
+    }
+
+    @Test
     public void rejectsPoorAccuracy() {
         assertEquals(
                 "accuracy",
@@ -134,4 +156,23 @@ public class GpsAcceptancePolicyTest {
         assertTrue(distance > 100.0);
         assertTrue(distance < 120.0);
     }
+
+    @Test
+    public void monotonicJumpCheckSurvivesWallClockCorrections() {
+        GpsPointEntity previous = new GpsPointEntity(
+                "p1", "s1", 10_000L, 0, 0, 5f,
+                null, null, "gps", true, "cell", null
+        );
+        for (long wallTime : new long[]{9_999L, 10_000L, 10_000_000L}) {
+            assertEquals("jump", GpsAcceptancePolicy.rejectionReason(
+                    wallTime, 0.1, 0, 5f, previous,
+                    101_000_000_000L, 100_000_000_000L
+            ));
+            assertNull(GpsAcceptancePolicy.rejectionReason(
+                    wallTime, 0.0001, 0, 5f, previous,
+                    101_000_000_000L, 100_000_000_000L
+            ));
+        }
+    }
+
 }
