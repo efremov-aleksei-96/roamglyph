@@ -32,6 +32,16 @@ REQUIRED.add(("com.sensareth.roamglyph.map.FogRasterAndroidTest",
               "distanceFieldPyramidPreservesSourceBoundary"))
 
 
+REQUIRED |= {
+    ("com.sensareth.roamglyph.data.BackupCompatibilityTest",
+     "conflictingStableKeysPreserveEveryExistingRow"),
+    ("com.sensareth.roamglyph.data.BackupCompatibilityTest",
+     "denseExportIncludesEveryRowAcrossAllFourPagedArrays"),
+}
+NATIVE_ARM_CASE = ("com.sensareth.roamglyph.data.BackupCompatibilityTest",
+                   "nativeArmV1V2V3RestoreAndRepeat")
+
+
 REQUIRED_UNIT = {
     ("com.sensareth.roamglyph.data.BackupCellValidationTest", name)
     for name in (
@@ -158,6 +168,7 @@ def launch_all():
 
 def check_results(paths, required=REQUIRED, label="Instrumentation"):
     passed = set()
+    skipped = set()
     count = 0
     for path in paths:
         for case in ElementTree.parse(path).iter("testcase"):
@@ -167,10 +178,19 @@ def check_results(paths, required=REQUIRED, label="Instrumentation"):
             if case.find("skipped") is None:
                 passed.add(key)
                 count += 1
+            else:
+                skipped.add(key)
     require(required <= passed, "Missing successful tests: " + str(required - passed))
     print("%s: %d executed successfully" % (label, count))
     for cls, name in sorted(required):
         print("PASS " + cls + "." + name)
+    if label == "Instrumentation":
+        if NATIVE_ARM_CASE in passed:
+            print("Native ARM backup case: PASS")
+        elif NATIVE_ARM_CASE in skipped:
+            print("Native ARM backup case: SKIPPED (not qualified)")
+        else:
+            print("Native ARM backup case: NOT REPORTED (not qualified)")
 
 
 class NegativeControls(unittest.TestCase):

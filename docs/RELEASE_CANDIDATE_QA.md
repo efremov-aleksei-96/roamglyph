@@ -118,6 +118,17 @@ The serial tracking-queue regressions cover command ordering, delayed initializa
 failed initialization, duplicate Stop and abandonment without a fabricated end.
 They do not qualify Android service callbacks or real provider availability changes.
 
+The automated backup suite includes a four-table stable-key conflict test and
+a 30,000-cell / 1,001-session / 1,001-point / 1,001-discovery paged export.
+The dense fixture uses synthetic storage IDs and does not qualify native H3 or
+maximum supported history size. Its measured export time is environment-specific.
+The native v1/v2/v3 restore-and-repeat case runs only on an isolated ARM/ARM64
+Android test target, where H3 loader failure is a test failure. The pinned
+H3 Android 4.5.0 library does not ship x86_64 native code. A skipped or missing
+native case is not acceptance evidence. Run it with the connected Android test
+suite on a compatible disposable target, not by replacing a user's installed
+app or using their real history.
+
 ## Before pushing the stable tag
 
 - All required physical checks are marked PASS, or a known limitation is clearly
