@@ -173,8 +173,12 @@ def check_results(paths, required=REQUIRED, label="Instrumentation"):
     for path in paths:
         for case in ElementTree.parse(path).iter("testcase"):
             key = (case.get("classname"), case.get("name"))
-            require(case.find("failure") is None and case.find("error") is None,
-                    label + " failed: " + str(key))
+            failure = case.find("failure")
+            if failure is None:
+                failure = case.find("error")
+            require(failure is None, label + " failed: " + str(key)
+                    + (" [" + (failure.get("type") or "unknown type") + "]"
+                       if failure is not None else ""))
             if case.find("skipped") is None:
                 passed.add(key)
                 count += 1
@@ -184,7 +188,7 @@ def check_results(paths, required=REQUIRED, label="Instrumentation"):
     print("%s: %d executed successfully" % (label, count))
     for cls, name in sorted(required):
         print("PASS " + cls + "." + name)
-    if label == "Instrumentation":
+    if label in ("Instrumentation", "Native ARM instrumentation"):
         if NATIVE_ARM_CASE in passed:
             print("Native ARM backup case: PASS")
         elif NATIVE_ARM_CASE in skipped:
@@ -239,10 +243,29 @@ class NegativeControls(unittest.TestCase):
                             check_results([path], required, "Synthetic")
 
 
+    def test_native_qualification_requires_actual_success(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "TEST-native.xml"
+            for outcome in ("pass", "missing", "skipped", "failure", "error"):
+                suite = ElementTree.Element("testsuite")
+                if outcome != "missing":
+                    case = ElementTree.SubElement(suite, "testcase",
+                                                  classname=NATIVE_ARM_CASE[0],
+                                                  name=NATIVE_ARM_CASE[1])
+                    if outcome != "pass":
+                        ElementTree.SubElement(case, outcome)
+                ElementTree.ElementTree(suite).write(path)
+                if outcome == "pass":
+                    check_results([path], {NATIVE_ARM_CASE}, "Synthetic native")
+                else:
+                    with self.assertRaises(RuntimeError):
+                        check_results([path], {NATIVE_ARM_CASE}, "Synthetic native")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     group = parser.add_mutually_exclusive_group(required=True)
-    for flag in ("self-test", "results", "unit-results", "launch"):
+    for flag in ("self-test", "results", "native-results", "unit-results", "launch"):
         group.add_argument("--" + flag, action="store_true")
     args = parser.parse_args()
     if args.self_test:
@@ -250,6 +273,10 @@ if __name__ == "__main__":
     elif args.results:
         check_results(sorted(Path("app/build/outputs/androidTest-results/connected")
                              .rglob("TEST-*.xml")))
+    elif args.native_results:
+        check_results(sorted(Path("app/build/outputs/androidTest-results/connected")
+                             .rglob("TEST-*.xml")), {NATIVE_ARM_CASE},
+                      "Native ARM instrumentation")
     elif args.unit_results:
         check_results(sorted(Path("app/build/test-results/testDebugUnitTest")
                              .rglob("TEST-*.xml")), REQUIRED_UNIT, "JVM")

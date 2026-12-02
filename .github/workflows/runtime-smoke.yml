@@ -63,7 +63,9 @@ jobs:
           disable-animations: true
           emulator-options: -no-snapshot-load -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
           script: |
-            gradle --no-daemon :app:connectedDebugAndroidTest
+            test "$(adb shell getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
+            echo "x86_64 suite: native ARM backup case not selected (not qualified)"
+            gradle --no-daemon :app:connectedDebugAndroidTest '-Pandroid.testInstrumentationRunnerArguments.notClass=com.sensareth.roamglyph.data.BackupCompatibilityTest#nativeArmV1V2V3RestoreAndRepeat'
             python3 scripts/check-runtime-smoke.py --results
             adb install -r app/build/outputs/apk/debug/app-debug.apk
             adb shell pm grant com.sensareth.roamglyph android.permission.ACCESS_FINE_LOCATION

@@ -27,7 +27,6 @@ import java.util.Collections;
 import java.util.List;
 
 import static org.junit.Assert.*;
-import static org.junit.Assume.assumeTrue;
 
 @RunWith(AndroidJUnit4.class)
 public final class BackupCompatibilityTest {
@@ -179,9 +178,9 @@ public final class BackupCompatibilityTest {
     }
 
     @Test public void nativeArmV1V2V3RestoreAndRepeat() throws Exception {
-        // The pinned Android H3 AAR ships ARM/ARM64 only. Never turn an ABI
-        // skip into evidence of native restore. On ARM, loader failure fails.
-        assumeTrue("Native H3 Android requires ARM/ARM64",
+        // This is an explicitly selected ARM qualification case.
+        // An incompatible ABI or H3 loader failure must fail, not skip.
+        assertTrue("Native H3 Android requires ARM/ARM64",
                 Build.SUPPORTED_ABIS.length > 0 && Build.SUPPORTED_ABIS[0].startsWith("arm"));
         H3Core h3 = H3Core.newSystemInstance();
         String cell = h3.latLngToCellAddress(0, 0, 13);

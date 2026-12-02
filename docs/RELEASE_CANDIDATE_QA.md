@@ -124,10 +124,20 @@ The dense fixture uses synthetic storage IDs and does not qualify native H3 or
 maximum supported history size. Its measured export time is environment-specific.
 The native v1/v2/v3 restore-and-repeat case runs only on an isolated ARM/ARM64
 Android test target, where H3 loader failure is a test failure. The pinned
-H3 Android 4.5.0 library does not ship x86_64 native code. A skipped or missing
-native case is not acceptance evidence. Run it with the connected Android test
-suite on a compatible disposable target, not by replacing a user's installed
-app or using their real history.
+H3 Android 4.5.0 library does not ship x86_64 native code. The existing x86_64
+smoke job verifies the emulator ABI and excludes exactly this native-only
+method; all thirteen required Android cases remain mandatory. Missing or skipped
+native evidence is not acceptance. On a compatible disposable ARM target, run
+the native case explicitly (not on a user's installed app or real history):
+
+```sh
+gradle --no-daemon :app:connectedDebugAndroidTest '-Pandroid.testInstrumentationRunnerArguments.class=com.sensareth.roamglyph.data.BackupCompatibilityTest#nativeArmV1V2V3RestoreAndRepeat'
+python3 scripts/check-runtime-smoke.py --native-results
+```
+
+Use fresh test results for the exact source SHA. The selected native method
+fails on an incompatible ABI or loader failure; the native evidence gate
+requires successful execution, never a skip.
 
 ## Before pushing the stable tag
 
